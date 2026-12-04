@@ -45,6 +45,23 @@ def test_scenario_c_degraded_per_dma():
     assert not q["DMA-DHN-003"]["degraded"]
 
 
+def test_tie_break_b_then_c_on_one_baseline():
+    """Tie-break replay: reset -> B -> C. C must not undo B's report-flood handling, and B must not hide C's
+    per-DMA degradation."""
+    ingest.replay_scenario("B")
+    dhn_after_b = queue()["DMA-DHN-003"]
+    ingest.replay_scenario("C")
+    q = queue()
+    dhn = q["DMA-DHN-003"]
+    assert dhn["next_step_code"] == "verify_reports" and dhn["review_required"] and dhn["confidence"] < 0.75
+    assert "R2_reports_vs_flat_scada" in dhn["policy_trace"]
+    assert not dhn["degraded"] and dhn["priority"] == dhn_after_b["priority"]  # live sensor: C leaves it alone
+    gul, mdp = q["DMA-GUL-014"], q["DMA-MDP-007"]
+    assert gul["degraded"] and gul["confidence"] <= 0.5 and gul["review_required"]
+    assert gul["next_step"].startswith("PROVISIONAL")
+    assert mdp["degraded"] and mdp["confidence"] <= 0.35 and mdp["review_required"]
+
+
 def test_scenario_a_billing_artifact():
     ingest.replay_scenario("A")
     assert queue()["DMA-JTR-002"]["next_step_code"] == "billing_review"
