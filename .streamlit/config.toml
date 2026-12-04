@@ -1,2 +1,10 @@
 [runner]
 magicEnabled = false
+
+[theme]
+base = "light"
+primaryColor = "#0B1D3A"
+secondaryBackgroundColor = "#F0F2F5"
+
+[client]
+toolbarMode = "minimal"
