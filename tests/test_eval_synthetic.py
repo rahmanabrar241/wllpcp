@@ -16,7 +16,14 @@ def test_eval_synthetic_smoke(tmp_path):
     rates = [v[k] for v in r["per_type"].values() for k in ("precision", "recall") if v.get(k) is not None]
     rates += [v for v in r["checks"].values() if isinstance(v, float)]
     assert all(0.0 <= x <= 1.0 for x in rates)
-    assert -1.0 <= r["sensitivity"]["min_tau"] <= r["sensitivity"]["mean_tau"] <= 1.0
+    eps = 1e-9  # float rounding: a mean of all-1.0 taus can print as 0.9999999999999997
+    assert -1.0 <= r["sensitivity"]["min_tau"] <= r["sensitivity"]["mean_tau"] + eps <= 1.0 + eps
+    for role in ev.ROLES:  # whole-ranking ablation metrics
+        a = r["ablation"][f"{role} off"]
+        assert -1.0 <= a["tau_min"] <= a["tau_mean"] + eps <= 1.0 + eps
+        assert 0.0 <= a["order_changed"] <= 1.0 and 0.0 <= a["rank_shift"] <= 7.0
+        assert (a["order_changed"] == 0.0) == (a["rank_shift"] == 0.0)
+    assert "ranking tau mean" in text
     # state restored: weights and every role switch
     assert dict(ROLE_WEIGHTS) == before
     assert all(service.role_enabled(x) for x in ev.ROLES + ["fusion"])

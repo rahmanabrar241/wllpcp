@@ -133,6 +133,16 @@ def ranking(items):
     return [i["dma_id"] for i in sorted(items, key=lambda x: (-x["priority"], x["dma_id"]))]
 
 
+def _tau(ref, other):
+    """Kendall tau between two orderings of the same DMAs."""
+    return float(kendalltau([ref.index(d) for d in ref], [other.index(d) for d in ref]).statistic)
+
+
+def _shift(ref, other):
+    """Mean absolute rank shift per DMA."""
+    return sum(abs(ref.index(d) - other.index(d)) for d in ref) / len(ref)
+
+
 def compute_capturing_roles():
     """service.compute_queue, recording the exact role outputs fusion received (for re-fusion later)."""
     captured, real_fuse = [], fusion.fuse
@@ -197,14 +207,15 @@ def run(n=40, seed=7, out=None, perturbations=50):
                     pr = refuse_ranking(captured)
                 finally:
                     ROLE_WEIGHTS.update(default_w)
-                tau = kendalltau([default_rank.index(d) for d in default_rank], [pr.index(d) for d in default_rank])
-                taus.append(float(tau.statistic))
+                taus.append(_tau(default_rank, pr))
             ablation = {}
             for role in ROLES:
-                aq = {i["dma_id"]: i for i in compute_without(role)["items"]}
-                ablation[role] = {"rank": aq[target]["rank"], "step": aq[target]["next_step_code"]}
+                a_items = compute_without(role)["items"]
+                aq = {i["dma_id"]: i for i in a_items}
+                ablation[role] = {"rank": aq[target]["rank"], "step": aq[target]["next_step_code"],
+                                  "order": ranking(a_items)}
             it = items[target]
-            trials.append({"trial": t, "kind": kind, "target": target, "params": params,
+            trials.append({"trial": t, "kind": kind, "target": target, "params": params, "order": default_rank,
                            "pred": {d: predicted(i) for d, i in items.items()},
                            "rank": it["rank"], "step": it["next_step_code"], "review": it["review_required"],
                            "degraded": it["degraded"], "confidence": it["confidence"], "ablation": ablation})
@@ -251,9 +262,13 @@ def summarise(trials, taus, n, seed, perturbations, seconds):
                                    "leak_mean_rank": _mean([t["rank"] for t in leak]),
                                    "flood_verify": _rate([t["step"] == "verify_reports" for t in flood])}}
     for r in ROLES:
+        taus_r = [_tau(t["order"], t["ablation"][r]["order"]) for t in trials]
         abl[f"{r} off"] = {"leak_top2": _rate([t["ablation"][r]["rank"] <= 2 for t in leak]),
                            "leak_mean_rank": _mean([t["ablation"][r]["rank"] for t in leak]),
-                           "flood_verify": _rate([t["ablation"][r]["step"] == "verify_reports" for t in flood])}
+                           "flood_verify": _rate([t["ablation"][r]["step"] == "verify_reports" for t in flood]),
+                           "tau_mean": _mean(taus_r), "tau_min": min(taus_r) if taus_r else None,
+                           "order_changed": _rate([t["ablation"][r]["order"] != t["order"] for t in trials]),
+                           "rank_shift": _mean([_shift(t["order"], t["ablation"][r]["order"]) for t in trials])}
     sens = {"perturbations": perturbations, "pairs": len(taus), "mean_tau": _mean(taus),
             "min_tau": min(taus) if taus else None}
     return {"n": n, "seed": seed, "seconds": round(seconds, 1), "policy_version": POLICY_VERSION,
@@ -293,9 +308,17 @@ def render(r):
           f"| report_flood -> verify_reports + review_required | {c['flood_n']} | {_f(c['flood_verify_review'], True)} |",
           f"| stale -> degraded + confidence <= 0.50 | {c['stale_n']} | {_f(c['stale_degraded_capped'], True)} |",
           "", "## Ablation (same injected data, one role disabled)", "",
-          "| configuration | leak top-2 | leak mean rank (of 8) | report_flood -> verify_reports |", "|---|---|---|---|"]
+          "Whole-ranking columns compare the full 8-DMA order with all roles on, over all trials.", "",
+          "| configuration | leak top-2 | leak mean rank (of 8) | report_flood -> verify_reports | "
+          "ranking tau mean | ranking tau min | order changed | mean abs rank shift per DMA |",
+          "|---|---|---|---|---|---|---|---|"]
     for k, v in r["ablation"].items():
-        L.append(f"| {k} | {_f(v['leak_top2'], True)} | {_f(v['leak_mean_rank'])} | {_f(v['flood_verify'], True)} |")
+        whole = (f"{_f(v['tau_mean'], digits=3)} | {_f(v['tau_min'], digits=3)} | {_f(v['order_changed'], True)} | "
+                 f"{_f(v['rank_shift'])}") if "tau_mean" in v else "reference | reference | reference | reference"
+        L.append(f"| {k} | {_f(v['leak_top2'], True)} | {_f(v['leak_mean_rank'])} | {_f(v['flood_verify'], True)} | "
+                 f"{whole} |")
+    L += ["", "Note: impact only scales priority by 0.6-1.0, so it can reorder DMAs only when their signals are "
+          "close; DMAs with no signal (priority 0) tie and are ordered by dma_id in both runs."]
     L += ["", "## Weight sensitivity", "",
           f"{s['perturbations']} random perturbations of ROLE_WEIGHTS (each weight x U(0.8, 1.2)), applied to every "
           f"trial ({s['pairs']} rankings). Kendall tau of the full 8-DMA ranking vs default weights: "
@@ -314,15 +337,21 @@ def summary_lines(r):
     c, pt, s = r["checks"], r["per_type"], r["sensitivity"]
     lk = pt["leak"]
     abl = r["ablation"]
-    worst = max((k for k in abl if k != "none (all roles on)"),
-                key=lambda k: abl[k]["leak_mean_rank"] or 0)
+    roles_off = [k for k in abl if k != "none (all roles on)"]
+    # most important role = largest disruption of the whole ranking (lowest tau, then largest rank shift)
+    worst = min(roles_off, key=lambda k: (abl[k]["tau_mean"], -(abl[k]["rank_shift"] or 0)))
+    least = max(roles_off, key=lambda k: (abl[k]["tau_mean"], -(abl[k]["rank_shift"] or 0)))
+    w, lst = abl[worst], abl[least]
     return [
         f"1. Injected leaks were detected in {lk['tp']}/{lk['trials']} trials (precision {_f(lk['precision'])}) and "
-        f"ranked in the top 2 in {_f(c['leak_top2'], True)} of leak trials.",
-        f"2. Report floods led to verification-first with human review in {_f(c['flood_verify_review'], True)}, and "
-        f"stale feeds to degraded mode with capped confidence in {_f(c['stale_degraded_capped'], True)}; "
-        f"disabling {worst.replace(' off', '')} hurts leak ranking most (mean rank "
-        f"{_f(abl[worst]['leak_mean_rank'])} vs {_f(abl['none (all roles on)']['leak_mean_rank'])}).",
+        f"ranked in the top 2 in {_f(c['leak_top2'], True)} of leak trials; report floods led to verification-first "
+        f"with human review in {_f(c['flood_verify_review'], True)} and stale feeds to degraded mode with capped "
+        f"confidence in {_f(c['stale_degraded_capped'], True)}.",
+        f"2. Disabling {worst.replace(' off', '')} disrupts the whole ranking most (tau mean "
+        f"{_f(w['tau_mean'], digits=3)}, order changed in {_f(w['order_changed'], True)} of trials, mean shift "
+        f"{_f(w['rank_shift'])} ranks per DMA; leak top-2 {_f(w['leak_top2'], True)}); disabling "
+        f"{least.replace(' off', '')} disrupts it least (tau mean {_f(lst['tau_mean'], digits=3)}, order changed in "
+        f"{_f(lst['order_changed'], True)}).",
         f"3. Under +/-20% weight changes the ranking is {_stability(s['mean_tau'], s['min_tau'])} (Kendall tau "
         f"mean {_f(s['mean_tau'], digits=3)}, min {_f(s['min_tau'], digits=3)}); small synthetic set on generated baselines - "
         "indicative, not proof."]
