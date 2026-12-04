@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PORT = 8010
 API = f"http://127.0.0.1:{PORT}"
 HARD_LIMIT_S = 240
-_t0 = time.monotonic()
+_t0 = time.monotonic()  # reset when the UI tests start (api fixture), not at import / collection time
 
 
 def _port_in_use(port):
@@ -33,6 +33,8 @@ def _port_in_use(port):
 
 @pytest.fixture(scope="module")
 def api():
+    global _t0
+    _t0 = time.monotonic()  # the hard limit covers the UI tests only, not the test files that ran before
     if _port_in_use(PORT):
         pytest.fail(f"port {PORT} already in use - refusing to test against an unknown server")
     tmp = tempfile.mkdtemp(prefix="water_ui_")
