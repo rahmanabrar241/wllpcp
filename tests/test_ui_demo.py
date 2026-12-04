@@ -3,7 +3,9 @@
 Starts its own API on port 8010 with a throwaway DB + log folder (never runtime/), stops it at the end.
 Hard limit: HARD_LIMIT_S for the whole walkthrough.   Run:  python -m pytest -q tests/test_ui_demo.py
 """
+import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -193,6 +195,27 @@ def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
     want = f"{t:%Y-%m-%d %H:%M} UTC · {t + timedelta(hours=6):%Y-%m-%d %H:%M} BST (UTC+6)"
     assert any(want in m for m in texts(at.markdown)), f"header missing {want!r}"
     assert any("wall-clock" in c for c in texts(at.caption)), "audit wall-clock note missing"
+
+
+def test_review_rows_tinted_and_contribution_chart(api, monkeypatch):
+    monkeypatch.setenv("API_URL", API)
+    at = click(fresh("start"), "↺ Reset baseline", "reset")
+    at = click(at, "B: Report flood", "scenario B")
+    df = at.dataframe[0]
+    review_rows = {i for i, v in enumerate(df.value["Review"]) if v}
+    css_blocks = df.proto.arrow_data.styler.styles.split("}")
+    tinted = {int(n) for b in css_blocks if "250, 178, 25" in b for n in re.findall(r"_row(\d+)_", b)}
+    assert review_rows and tinted == review_rows, (review_rows, tinted)
+
+    at = ok(pick(at, "Inspect DMA", "DMA-DHN-003").run(), "inspect DHN-003")
+    specs = [json.loads(n.proto.spec) for n in at.get("vega_lite_chart")]
+    bar = next(s for s in specs if "Priority points by role" in json.dumps(s.get("title", "")))
+    assert "DMA-DHN-003" in json.dumps(bar["title"]) and bar["mark"]["color"] == "#2a78d6"
+    # caption claim: bars add up to the priority (no R8 here)
+    item = next(i for i in requests.get(f"{API}/queue?full=true", timeout=30).json()["items"]
+                if i["dma_id"] == "DMA-DHN-003")
+    pts = sum(v["contribution"] for k, v in item["factors"].items() if k != "impact")
+    assert "R8_recently_repaired" not in item["policy_trace"] and abs(pts - item["priority"]) <= 0.2
 
 
 def test_ui_shows_fresh_data_right_after_actions(api, monkeypatch):

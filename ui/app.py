@@ -3,6 +3,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 
+import altair as alt
 import pandas as pd
 import pydeck as pdk
 import requests
@@ -36,6 +37,8 @@ def act(method, path, done, **kw):
 
 CONF_COLOR = {"high": "🟢", "medium": "🟡", "low": "🔴"}
 BST = timezone(timedelta(hours=6), "BST")  # Bangladesh Standard Time, no daylight saving
+BAR_COLOR = "#2a78d6"  # single-series blue; >= 3:1 on Streamlit light (#ffffff) and dark (#0e1117) backgrounds
+REVIEW_TINT = "background-color: rgba(250, 178, 25, 0.18)"  # pale warning amber; rows also carry the ⚠️ label
 
 
 def clock_text(iso_utc):
@@ -110,7 +113,9 @@ with tab_q:
                      "Case": f"{i['case']['case_id']} ({i['case']['status']}, {i['case']['owner'] or 'unowned'})" if i.get("case") else "—"})
     st.caption(f"Data clock {queue['as_of']} · computed {queue['computed_at']} · mode {queue['mode']} · "
                "ranking = signal (temporal 0.45, hydraulic 0.30, reports 0.25, confidence-weighted) × impact multiplier")
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    qdf = pd.DataFrame(rows)
+    st.dataframe(qdf.style.apply(lambda r: [REVIEW_TINT if r["Review"] else ""] * len(r), axis=1)
+                 if not qdf.empty else qdf, hide_index=True, width="stretch")
 
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -154,6 +159,13 @@ with tab_q:
     if it.get("factors") and "temporal" in it["factors"]:
         st.markdown("#### Ranking factors")
         f = it["factors"]
+        contrib = pd.DataFrame([{"role": k, "points": v["contribution"]} for k, v in f.items() if k != "impact"])
+        st.altair_chart(alt.Chart(contrib, title=f"Priority points by role — {it['dma_id']}").mark_bar(
+            color=BAR_COLOR, cornerRadiusEnd=4, size=18).encode(
+            x=alt.X("points:Q", title="priority points"), y=alt.Y("role:N", sort=None, title=None),
+            tooltip=["role", "points"]), width="stretch", height=150)
+        st.caption("Bars add up to the priority (± rounding) unless rule R8 (recently repaired) halved it. "
+                   "A disabled role adds 0.")
         fac = pd.DataFrame([{"role": k, "score": v["score"], "confidence": v["confidence"], "weight": v["weight"],
                              "contribution": v["contribution"], "available": v["available"]}
                             for k, v in f.items() if k != "impact"])
