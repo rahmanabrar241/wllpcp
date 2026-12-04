@@ -1,0 +1,22 @@
+"""Smoke test for app/eval_synthetic.py (N=3, few perturbations). Report goes to pytest's tmp folder, never docs/."""
+from app import eval_synthetic as ev
+from app import service
+from app.config import ROLE_WEIGHTS
+
+
+def test_eval_synthetic_smoke(tmp_path):
+    before = dict(ROLE_WEIGHTS)
+    out = tmp_path / "synthetic_eval_results.md"
+    r = ev.run(n=3, seed=7, out=out, perturbations=5)
+    text = out.read_text(encoding="utf-8")
+    for heading in ("## Detection per event type", "## Safe-behaviour checks", "## Ablation", "## Weight sensitivity",
+                    "## Summary", "## Trials"):
+        assert heading in text
+    assert r["n"] == 3 and len(r["trials"]) == 3 and r["sensitivity"]["pairs"] == 15
+    rates = [v[k] for v in r["per_type"].values() for k in ("precision", "recall") if v.get(k) is not None]
+    rates += [v for v in r["checks"].values() if isinstance(v, float)]
+    assert all(0.0 <= x <= 1.0 for x in rates)
+    assert -1.0 <= r["sensitivity"]["min_tau"] <= r["sensitivity"]["mean_tau"] <= 1.0
+    # state restored: weights and every role switch
+    assert dict(ROLE_WEIGHTS) == before
+    assert all(service.role_enabled(x) for x in ev.ROLES + ["fusion"])
