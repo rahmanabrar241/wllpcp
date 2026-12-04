@@ -234,13 +234,16 @@ def test_action_keeps_current_section(api, monkeypatch):
 
 
 def test_demo_users_per_role_and_actor_in_audit(api, monkeypatch):
-    """Sidebar offers fixed synthetic users for the chosen role; the audit trail records 'user (role)'."""
+    """One sidebar selectbox of fixed synthetic users sets both role and actor; the audit records 'user (role)'."""
     monkeypatch.setenv("API_URL", API)
     at = fresh("start")
-    assert widget(at.sidebar.selectbox, "User (audit trail)").options == ["coordinator.rahim", "coordinator.sadia"]
-    assert not [t for t in at.sidebar.text_input if "name" in t.label.lower()], "free-text name input still present"
-    widget(at.sidebar.selectbox, "User (audit trail)").select("coordinator.sadia")
-    at = ok(at.run(), "pick sadia")
+    signed_in = widget(at.sidebar.selectbox, "Signed in as (demo user)")
+    assert signed_in.options == ["Rahim · Control room coordinator", "Sadia · Control room coordinator",
+                                 "Karim · Crew / leak detection lead", "Nadia · NRW analyst"]
+    assert [s.label for s in at.sidebar.selectbox] == ["Signed in as (demo user)"], "separate role/user controls remain"
+    assert not at.sidebar.text_input, "free-text name input still present"
+    assert any("Synthetic demo users; no login" in c for c in texts(at.sidebar.caption))
+    at = ok(signed_in.select("Sadia · Control room coordinator").run(), "pick sadia")
     dma = at.dataframe[0].value["DMA"].iloc[0]
     at = ok(pick(at, "Inspect DMA", dma).run(), "inspect top DMA")
     at = click(at, f"Open new case for {dma}", "open case")
@@ -248,10 +251,10 @@ def test_demo_users_per_role_and_actor_in_audit(api, monkeypatch):
     audit = requests.get(f"{API}/cases/{cid}", timeout=10).json()["audit"]
     assert any(a["actor"] == "coordinator.sadia (coordinator)" for a in audit), [a["actor"] for a in audit]
 
-    for role, users in (("Crew / leak detection lead", ["crewlead.karim"]), ("NRW analyst", ["analyst.nadia"])):
-        at = ok(widget(at.sidebar.selectbox, "You are").select(role).run(), role)
-        assert widget(at.sidebar.selectbox, "User (audit trail)").options == users
-        assert widget(at.button, f"Open new case for {dma}").disabled == (role == "Crew / leak detection lead")
+    for choice, crew_lead in (("Karim · Crew / leak detection lead", True), ("Nadia · NRW analyst", False),
+                              ("Rahim · Control room coordinator", False)):
+        at = ok(widget(at.sidebar.selectbox, "Signed in as (demo user)").select(choice).run(), choice)
+        assert widget(at.button, f"Open new case for {dma}").disabled == crew_lead, choice
 
 
 ALLOWED_SYMBOLS = set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols

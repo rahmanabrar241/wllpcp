@@ -58,13 +58,13 @@ def clock_text(iso_utc):
 
 # ---------------- sidebar ----------------
 st.sidebar.title("NRW Command")
-role = st.sidebar.selectbox("You are", ["Control room coordinator", "Crew / leak detection lead", "NRW analyst"])
-# Fixed synthetic demo users per role (no free text): the audit trail records who AND in which role.
-DEMO_USERS = {"Control room coordinator": ("coordinator", ["coordinator.rahim", "coordinator.sadia"]),
-              "Crew / leak detection lead": ("crewlead", ["crewlead.karim"]),
-              "NRW analyst": ("analyst", ["analyst.nadia"])}
-role_short, role_users = DEMO_USERS[role]
-user = st.sidebar.selectbox("User (audit trail)", role_users)
+# Fixed synthetic demo users (no free text): the choice sets the role, and the audit trail records who AND which role.
+DEMO_USERS = {"Rahim · Control room coordinator": ("coordinator.rahim", "Control room coordinator", "coordinator"),
+              "Sadia · Control room coordinator": ("coordinator.sadia", "Control room coordinator", "coordinator"),
+              "Karim · Crew / leak detection lead": ("crewlead.karim", "Crew / leak detection lead", "crewlead"),
+              "Nadia · NRW analyst": ("analyst.nadia", "NRW analyst", "analyst")}
+user, role, role_short = DEMO_USERS[st.sidebar.selectbox("Signed in as (demo user)", list(DEMO_USERS))]
+st.sidebar.caption("Synthetic demo users; no login in this prototype.")
 actor = f"{user} ({role_short})"
 lang = st.sidebar.radio("Alert language", ["English", "বাংলা"], horizontal=True)
 health, herr = api("GET", "/health")
