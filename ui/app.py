@@ -21,6 +21,18 @@ def api(method, path, **kw):
         return None, f"API unreachable: {e.__class__.__name__}"
 
 
+def act(method, path, done, **kw):
+    """Operator action that changes data. On success, keep the outcome messages and rerun the script so the queue,
+    cases and audit on every tab are fetched AFTER the change (Streamlit draws top-down; switching tabs does not
+    rerun). On error, show it in place and do not rerun."""
+    res, err = api(method, path, **kw)
+    if err:
+        st.error(err)
+        return
+    st.session_state["flash"] = done(res)
+    st.rerun()
+
+
 CONF_COLOR = {"high": "🟢", "medium": "🟡", "low": "🔴"}
 
 # ---------------- sidebar ----------------
@@ -64,6 +76,8 @@ if queue.get("global_ingest_status") != "ok":
 bad_roles = {k: v for k, v in queue.get("role_status", {}).items() if v != "ok"}
 if bad_roles:
     st.warning("Role gap: " + "; ".join(f"**{k}** {v}" for k, v in bad_roles.items()))
+for level, msg in st.session_state.pop("flash", []):  # outcome of the action that triggered this rerun
+    getattr(st, level)(msg)
 
 tab_q, tab_c, tab_i, tab_o = st.tabs(["📋 Priority queue", "🗂️ Cases", "📥 Ingest & scenarios", "🩺 Ops & resilience"])
 
@@ -164,8 +178,8 @@ with tab_q:
     if it.get("case"):
         st.info(f"Open case {it['case']['case_id']} — status {it['case']['status']}, owner {it['case']['owner']}")
     if st.button(f"Open new case for {it['dma_id']}", disabled=(role == "Crew / leak detection lead")):
-        res, err = api("POST", "/cases", json={"dma_id": it["dma_id"], "actor": actor})
-        st.error(err) if err else st.success(f"Created {res['case_id']}")
+        act("POST", "/cases", lambda r: [("success", f"Created {r['case_id']}")],
+            json={"dma_id": it["dma_id"], "actor": actor})
 
 # ---------------- cases ----------------
 with tab_c:
@@ -193,11 +207,10 @@ with tab_c:
                 note = st.text_area("Note")
                 ack = st.checkbox("I reviewed the evidence and caveats (human review)")
                 if st.form_submit_button("Apply"):
-                    res, err = api("POST", f"/cases/{cid}/transition",
-                                   json={"to_status": to, "actor": actor, "owner": owner or None,
-                                         "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
-                                         "review_ack": ack})
-                    st.error(err) if err else st.success(f"{cid} -> {res['status']}")
+                    act("POST", f"/cases/{cid}/transition", lambda r: [("success", f"{cid} -> {r['status']}")],
+                        json={"to_status": to, "actor": actor, "owner": owner or None,
+                              "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
+                              "review_ack": ack})
             st.markdown("#### Audit trail")
             st.dataframe(pd.DataFrame(case["audit"])[["ts", "action", "actor", "from_status", "to_status", "details"]],
                          hide_index=True, width="stretch")
@@ -210,27 +223,21 @@ with tab_i:
     labels = {"A": "Billing spike", "B": "Report flood", "C": "Stale pressure", "D": "Heat + leak", "E": "WO closure"}
     for c, (k, v) in zip(cols, labels.items()):
         if c.button(f"{k}: {v}"):
-            res, err = api("POST", f"/scenario/{k}")
-            st.error(err) if err else st.success(f"Scenario {k}: " + json.dumps(
-                [(r['kind'], r['accepted'], r['rejected']) for r in res['results']]) + f" · rank changes {res['rank_changes']}")
+            act("POST", f"/scenario/{k}", lambda res, k=k: [("success", f"Scenario {k}: " + json.dumps(
+                [(r['kind'], r['accepted'], r['rejected']) for r in res['results']])
+                + f" · rank changes {res['rank_changes']}")])
     if cols[5].button("↺ Reset baseline"):
-        res, err = api("POST", "/admin/reset")
-        st.error(err) if err else st.success("Baseline reloaded (samples + generated history)")
+        act("POST", "/admin/reset", lambda r: [("success", "Baseline reloaded (samples + generated history)")])
     st.divider()
     kind = st.selectbox("Upload CSV as", ["dma_metrics", "citizen_reports", "work_orders", "pressure_events"])
     up = st.file_uploader("CSV file (e.g. samples/invalid_ingest.csv)", type=["csv"])
     if up is not None and st.button("Ingest file"):
-        res, err = api("POST", f"/ingest/{kind}?source={up.name}", data=up.getvalue(),
-                       headers={"content-type": "text/csv"})
-        if err:
-            st.error(err)
-        else:
-            st.success(f"accepted {res['accepted']} · rejected {res['rejected']}")
-            for r in res.get("rejections", []):
-                st.error(f"row {r['row_num']}: {'; '.join(r['errors'])}")
+        act("POST", f"/ingest/{kind}?source={up.name}",
+            lambda res: [("success", f"accepted {res['accepted']} · rejected {res['rejected']}")]
+            + [("error", f"row {r['row_num']}: {'; '.join(r['errors'])}") for r in res.get("rejections", [])],
+            data=up.getvalue(), headers={"content-type": "text/csv"})
     if st.button("Apply holdout_injection.csv (self-test)"):
-        res, err = api("POST", "/admin/holdout")
-        st.error(err) if err else st.success(f"holdout accepted {res['accepted']}")
+        act("POST", "/admin/holdout", lambda r: [("success", f"holdout accepted {r['accepted']}")])
     rej, _ = api("GET", "/rejections")
     st.markdown("#### Rejection log")
     if rej:
