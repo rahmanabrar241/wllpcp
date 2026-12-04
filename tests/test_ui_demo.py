@@ -233,7 +233,28 @@ def test_action_keeps_current_section(api, monkeypatch):
     assert nav(at).value == OPS
 
 
-ALLOWED_SYMBOLS =set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
+def test_demo_users_per_role_and_actor_in_audit(api, monkeypatch):
+    """Sidebar offers fixed synthetic users for the chosen role; the audit trail records 'user (role)'."""
+    monkeypatch.setenv("API_URL", API)
+    at = fresh("start")
+    assert widget(at.sidebar.selectbox, "User (audit trail)").options == ["coordinator.rahim", "coordinator.sadia"]
+    assert not [t for t in at.sidebar.text_input if "name" in t.label.lower()], "free-text name input still present"
+    widget(at.sidebar.selectbox, "User (audit trail)").select("coordinator.sadia")
+    at = ok(at.run(), "pick sadia")
+    dma = at.dataframe[0].value["DMA"].iloc[0]
+    at = ok(pick(at, "Inspect DMA", dma).run(), "inspect top DMA")
+    at = click(at, f"Open new case for {dma}", "open case")
+    cid = next(s for s in texts(at.success) if s.startswith("Created ")).split()[1]
+    audit = requests.get(f"{API}/cases/{cid}", timeout=10).json()["audit"]
+    assert any(a["actor"] == "coordinator.sadia (coordinator)" for a in audit), [a["actor"] for a in audit]
+
+    for role, users in (("Crew / leak detection lead", ["crewlead.karim"]), ("NRW analyst", ["analyst.nadia"])):
+        at = ok(widget(at.sidebar.selectbox, "You are").select(role).run(), role)
+        assert widget(at.sidebar.selectbox, "User (audit trail)").options == users
+        assert widget(at.button, f"Open new case for {dma}").disabled == (role == "Crew / leak detection lead")
+
+
+ALLOWED_SYMBOLS = set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
 
 
 def emoji_found(source):

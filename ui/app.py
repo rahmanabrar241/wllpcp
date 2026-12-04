@@ -59,9 +59,13 @@ def clock_text(iso_utc):
 # ---------------- sidebar ----------------
 st.sidebar.title("NRW Command")
 role = st.sidebar.selectbox("You are", ["Control room coordinator", "Crew / leak detection lead", "NRW analyst"])
-actor = st.sidebar.text_input("Your name (audit trail)", value={"Control room coordinator": "coordinator.demo",
-                                                               "Crew / leak detection lead": "crewlead.demo",
-                                                               "NRW analyst": "analyst.demo"}[role])
+# Fixed synthetic demo users per role (no free text): the audit trail records who AND in which role.
+DEMO_USERS = {"Control room coordinator": ("coordinator", ["coordinator.rahim", "coordinator.sadia"]),
+              "Crew / leak detection lead": ("crewlead", ["crewlead.karim"]),
+              "NRW analyst": ("analyst", ["analyst.nadia"])}
+role_short, role_users = DEMO_USERS[role]
+user = st.sidebar.selectbox("User (audit trail)", role_users)
+actor = f"{user} ({role_short})"
 lang = st.sidebar.radio("Alert language", ["English", "বাংলা"], horizontal=True)
 health, herr = api("GET", "/health")
 if herr:
