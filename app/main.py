@@ -6,7 +6,7 @@ import time
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
@@ -43,13 +43,19 @@ async def observe(request: Request, call_next):
     HTTP_LAT.labels(path).observe(dt)
     resp.headers["x-request-id"] = rid
     resp.headers["x-policy-version"] = POLICY_VERSION
-    if path not in ("/metrics", "/health"):
+    if path not in ("/", "/metrics", "/health"):
         log_event("http", method=request.method, path=request.url.path, status=resp.status_code,
                   ms=round(dt * 1000, 1), request_id=rid)
     return resp
 
 
 # ---------------- health / metrics ----------------
+
+@app.get("/", include_in_schema=False)
+def root():
+    """Browsers opening the API base URL land on the interactive docs."""
+    return RedirectResponse("/docs")
+
 
 @app.get("/health")
 def health():
