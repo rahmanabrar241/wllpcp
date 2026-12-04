@@ -73,6 +73,21 @@ def test_r10_verify_first_after_clock_advance_needs_review():
     assert "R10_verify_first_cap" in d["policy_trace"]
 
 
+def test_r11_pure_social_flood_needs_verification():
+    """R11: 8 near-duplicate social reports on a DMA with flat metrics collapse to ~one low-weight cluster, but must
+    still lead to verify_reports + human review (never a silent 'monitor')."""
+    ends = ["", "!!", " pls help", " again", " WASA??", " since morning", " - still nothing", "!!!"]
+    rows = [{"report_id": f"RPT-T11-{i}", "ts": f"2025-12-01T17:{20 + 4 * i:02d}:00Z", "channel": "social",
+             "text": f"Uttara Sector 7 no water{e}", "language": "en", "landmark": "Uttara Sector 7",
+             "dma_id_hint": "DMA-UTT-011" if i % 2 else "", "lat": "", "lon": "", "duplicate_of": ""}
+            for i, e in enumerate(ends)]
+    assert ingest.ingest_rows("citizen_reports", rows, "test_r11")["accepted"] == 8
+    d = queue()["DMA-UTT-011"]
+    assert "report_flood" in d["patterns"] and not d["degraded"]
+    assert d["next_step_code"] == "verify_reports" and d["review_required"]
+    assert "R11_flood_needs_verification" in d["policy_trace"] and d["confidence"] <= 0.60
+
+
 def test_scenario_a_billing_artifact():
     ingest.replay_scenario("A")
     assert queue()["DMA-JTR-002"]["next_step_code"] == "billing_review"

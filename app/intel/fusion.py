@@ -15,7 +15,9 @@ Rules:
   R8 recently repaired      -> WO closed (leak_repaired) < 72 h and metrics normal -> monitor, priority x0.5
   R9 low confidence         -> confidence < 0.5 -> review_required (no auto-dispatch exists at all)
   R10 verification-first    -> next step verify_reports -> review_required, confidence cap 0.60
-                               (trace entry only when it changes review or confidence)"""
+                               (trace entry only when it changes review or confidence)
+  R11 flood needs verification -> step would be monitor but reports show report_flood -> verify_reports
+                               (priority unchanged; R10 then adds review + confidence cap)"""
 from .. import db
 from ..config import POLICY_VERSION, ROLE_WEIGHTS
 from ..ingest import parse_ts
@@ -155,6 +157,11 @@ def fuse(dma, roles, as_of):
         step = "verify_reports"
     else:
         step = "monitor"
+
+    # R11 flood needs verification: a detected report flood is never left at 'monitor' (priority unchanged)
+    if step == "monitor" and "report_flood" in ((r or {}).get("patterns") or []):
+        step = "verify_reports"
+        trace.append("R11_flood_needs_verification")
 
     # R10 verification-first: a reports-led next step always needs human review, confidence capped
     if step == "verify_reports" and (not review or conf > 0.60):
