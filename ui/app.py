@@ -29,7 +29,13 @@ def act(method, path, done, **kw):
     session_state["nav"], so the operator stays in the same section after the rerun. On error, show it in place and do not rerun."""
     res, err = api(method, path, **kw)
     if err:
-        st.error(err)
+        if err.startswith("409:"):  # a case rule refused the action; nothing was changed
+            st.error(f"Not applied (409 conflict) - {err[4:].strip()}")
+            if "override_reason" in err:
+                st.info("This crew breaks a crew rule (listed above). Pick another crew, or enter an "
+                        "Override reason to assign anyway - the reason is saved in the audit trail.")
+        else:
+            st.error(err)
         return
     st.session_state["flash"] = done(res)
     st.rerun()
@@ -140,6 +146,7 @@ nav = st.segmented_control("Section", SECTIONS, key="nav", on_change=_keep_secti
 if nav not in SECTIONS:
     nav = st.session_state.get("nav_last", SECTIONS[0])
 items = queue["items"]
+stale = bool(queue.get("stale_snapshot"))  # read-only snapshot: the API blocks new cases and assignments
 
 # ---------------- queue ----------------
 if nav == "Priority queue":
@@ -267,7 +274,9 @@ if nav == "Priority queue":
                              hide_index=True, width="stretch")
     if it.get("case"):
         st.info(f"Open case {it['case']['case_id']} — status {it['case']['status']}, owner {it['case']['owner']}")
-    if st.button(f"Open new case for {it['dma_id']}", disabled=(role == "Crew / leak detection lead")):
+    if stale:
+        st.caption("Open new case is disabled: the queue is a read-only snapshot (live ranking unavailable).")
+    if st.button(f"Open new case for {it['dma_id']}", disabled=(role == "Crew / leak detection lead" or stale)):
         act("POST", "/cases", lambda r: [("success", f"Created {r['case_id']}")],
             json={"dma_id": it["dma_id"], "actor": actor})
 
@@ -288,19 +297,26 @@ elif nav == "Cases":
                         f"Next step: {qi['next_step'] if qi else case['next_step']}")
             if qi and qi["review_required"]:
                 st.warning("This DMA is flagged review_required. Assignment needs explicit human review confirmation.")
+            moves = [s for s in case["allowed_transitions"] if not (stale and s == "assigned")]
+            if stale and "assigned" in case["allowed_transitions"]:
+                st.caption("'assigned' is not offered: the queue is a read-only snapshot (live ranking unavailable), "
+                           "so new assignments are blocked until live data is back.")
             with st.form("transition"):
-                to = st.selectbox("Move to", case["allowed_transitions"] or ["(final state)"])
+                to = st.selectbox("Move to", moves or ["(no transition available)"])
                 crews, _ = api("GET", "/reference/crews")
                 crew_opts = [""] + [f"{c['crew_id']} | {c['crew_type']} | {c['status']}" for c in (crews or [])]
                 owner = st.text_input("Owner (role or person)", value=case["owner"] or "")
-                crew = st.selectbox("Crew (optional)", crew_opts)
+                crew = st.selectbox("Crew (optional)", crew_opts, help="Sent only when Move to = assigned.")
+                override = st.text_input("Override reason (only if a crew rule is broken)", max_chars=300)
                 note = st.text_area("Note")
                 ack = st.checkbox("I reviewed the evidence and caveats (human review)")
-                if st.form_submit_button("Apply"):
+                if st.form_submit_button("Apply", disabled=not moves):
+                    assigning = to == "assigned"
                     act("POST", f"/cases/{cid}/transition", lambda r: [("success", f"{cid} -> {r['status']}")],
                         json={"to_status": to, "actor": actor, "owner": owner or None,
-                              "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
-                              "review_ack": ack})
+                              "crew_id": crew.split(" | ")[0] if (crew and assigning) else None,
+                              "override_reason": (override.strip() or None) if assigning else None,
+                              "note": note or None, "review_ack": ack})
             st.markdown("##### Audit trail")
             st.caption("ts is UTC. Human actions: wall-clock time of the click. Work-order rows: the work order's "
                        "own (data) time.")

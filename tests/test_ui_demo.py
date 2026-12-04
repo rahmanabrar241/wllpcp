@@ -259,6 +259,73 @@ def test_demo_users_per_role_and_actor_in_audit(api, monkeypatch):
         assert widget(at.button, f"Open new case for {dma}").disabled == crew_lead, choice
 
 
+def test_crew_override_and_snapshot_guard_in_ui(api, monkeypatch):
+    """crew-fix rules through the UI: a broken crew rule gives a clear 409 + hint, an Override reason makes it go
+    through (audited); the crew is sent only on 'assigned'; a read-only snapshot disables new cases + assignment."""
+    monkeypatch.setenv("API_URL", API)
+    click(fresh("start", INGEST), "↺ Reset baseline", "reset")
+    post = lambda path, **body: requests.post(f"{API}{path}", json=body, timeout=30)  # noqa: E731
+    new_case = lambda dma: post("/cases", dma_id=dma, actor="tester").json()["case_id"]  # noqa: E731
+
+    # Find a case whose CREW-N1 assignment breaks an overridable rule (wrong type or capacity) - set up via API.
+    blocked = None
+    for item in requests.get(f"{API}/queue", timeout=30).json()["items"]:
+        cid = new_case(item["dma_id"])
+        r = post(f"/cases/{cid}/transition", to_status="assigned", actor="tester", owner="crew_lead_night",
+                 crew_id="CREW-N1", review_ack=True)
+        if r.status_code == 409 and "override_reason" in r.json()["detail"]:
+            blocked = cid
+            break
+    assert blocked, "setup: no overridable crew violation found"
+
+    def assign_in_ui(cid, override, step):
+        a = fresh(step, CASES)
+        pick(a, "Case", cid)
+        a = ok(a.run(), step + " select case")
+        pick(a, "Move to", "assigned")
+        widget(a.text_input, "Owner (role or person)").input("crew_lead_night")
+        pick(a, "Crew (optional)", "CREW-N1")
+        widget(a.text_input, "Override reason (only if a crew rule is broken)").input(override)
+        widget(a.checkbox, "I reviewed the evidence and caveats (human review)").check()
+        return ok(widget(a.button, "Apply").click().run(), step)
+
+    at = assign_in_ui(blocked, "", "assign without override")
+    assert any(e.startswith("Not applied (409 conflict)") and "override_reason" in e for e in texts(at.error)), \
+        texts(at.error)
+    assert any("Override reason" in i for i in texts(at.info))
+    at = assign_in_ui(blocked, "Only crew on shift; supervisor approved", "assign with override")
+    assert any("-> assigned" in s for s in texts(at.success)), texts(at.error)
+    last = requests.get(f"{API}/cases/{blocked}", timeout=10).json()["audit"][-1]
+    assert "Only crew on shift" in last["details"] and "crew_violations" in last["details"]
+
+    # A crew picked while moving to a non-assign status is not sent (the API would reject it).
+    pick(at, "Move to", "acknowledged")
+    pick(at, "Crew (optional)", "CREW-N1")
+    at = ok(widget(at.button, "Apply").click().run(), "acknowledge with a crew selected")
+    assert any("-> acknowledged" in s for s in texts(at.success)), texts(at.error)
+
+    # Read-only snapshot: no new case, no 'assigned' option, with explanations.
+    fresh_case = new_case("DMA-GUL-014")
+    assert post("/admin/simulate/db_failure?enabled=true").ok
+    try:
+        at = fresh("snapshot queue")
+        dma = at.dataframe[0].value["DMA"].iloc[0]
+        at = ok(pick(at, "Inspect DMA", dma).run(), "snapshot inspect")
+        assert widget(at.button, f"Open new case for {dma}").disabled
+        assert any("read-only snapshot" in c for c in texts(at.caption))
+        at = go(at, CASES)
+        pick(at, "Case", fresh_case)
+        at = ok(at.run(), "snapshot select case")
+        assert "assigned" not in widget(at.selectbox, "Move to").options
+        assert any("'assigned' is not offered" in c for c in texts(at.caption))
+    finally:
+        assert post("/admin/simulate/db_failure?enabled=false").ok
+    at = fresh("live again")
+    dma = at.dataframe[0].value["DMA"].iloc[0]
+    at = ok(pick(at, "Inspect DMA", dma).run(), "live inspect")
+    assert not widget(at.button, f"Open new case for {dma}").disabled
+
+
 ALLOWED_SYMBOLS = set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
 
 
