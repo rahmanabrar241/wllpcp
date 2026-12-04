@@ -119,7 +119,7 @@ if bad_roles:
 for level, msg in st.session_state.pop("flash", []):  # outcome of the action that triggered this rerun
     getattr(st, level)(msg)
 
-tab_q, tab_c, tab_i, tab_o = st.tabs(["Priority queue", "Cases", "Ingest & scenarios", "🩺 Ops & resilience"])
+tab_q, tab_c, tab_i, tab_o = st.tabs(["Priority queue", "Cases", "Ingest & scenarios", "Ops & resilience"])
 
 # ---------------- queue ----------------
 with tab_q:

@@ -205,17 +205,14 @@ def test_demo_script_walkthrough(api, monkeypatch):
 ALLOWED_SYMBOLS = set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
 
 
-def emoji_outside_ops(source):
-    """Emoji/pictographs used in ui/app.py before the Ops tab section (owned by teammate B)."""
-    body = source.split("\nwith tab_o:")[0]
-    found = re.findall(r"[←-⯿\U0001F000-\U0001FAFF️]", body)
+def emoji_found(source):
+    """Emoji/pictographs used anywhere in ui/app.py, other than the allowed status dots and symbols."""
+    found = re.findall(r"[←-⯿\U0001F000-\U0001FAFF️]", source)
     return sorted({c for c in found if c not in ALLOWED_SYMBOLS and c != "️"})
 
 
 def test_no_emojis_except_status_dots():
-    src = (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
-    # the Ops tab label keeps its emoji until teammate B's Ops branch is merged
-    assert emoji_outside_ops(src.replace("🩺 Ops & resilience", "Ops & resilience")) == []
+    assert emoji_found((ROOT / "ui" / "app.py").read_text(encoding="utf-8")) == []
 
 
 def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
