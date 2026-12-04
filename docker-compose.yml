@@ -7,7 +7,7 @@ services:
       - ./Data_Pack:/srv/Data_Pack:ro      # organiser data pack (read-only)
       - ./runtime:/srv/runtime             # SQLite DB, JSON logs, generated history
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import json, sys, urllib.request; sys.exit(json.load(urllib.request.urlopen('http://localhost:8000/health', timeout=4))['status'] != 'ok')"]
       interval: 10s
       timeout: 5s
       retries: 10

@@ -9,3 +9,4 @@ prometheus-client>=0.20
 requests>=2.31
 streamlit>=1.46
 pydeck>=0.8
+pytest>=7
