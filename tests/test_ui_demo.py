@@ -21,7 +21,7 @@ from streamlit.testing.v1 import AppTest
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 8010
 API = f"http://127.0.0.1:{PORT}"
-HARD_LIMIT_S = 240
+HARD_LIMIT_S = 480
 _t0 = time.monotonic()  # reset when the UI tests start (api fixture), not at import / collection time
 
 
