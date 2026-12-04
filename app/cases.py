@@ -26,6 +26,16 @@ class CaseError(ValueError):
     pass
 
 
+def _live_queue():
+    from .service import get_queue
+
+    queue = get_queue()
+    if queue.get("stale_snapshot"):
+        raise CaseError(f"Read-only snapshot (computed {queue['computed_at']}): live ranking unavailable; "
+                        "new cases and assignments are blocked")
+    return queue
+
+
 def seed_cases_from_work_orders():
     for w in db.q("SELECT * FROM work_orders"):
         cid = f"CASE-{w['wo_id']}"
@@ -42,6 +52,7 @@ def seed_cases_from_work_orders():
 def create_case(dma_id, actor, queue_item=None, title=None):
     if not actor:
         raise CaseError("actor is required")
+    _live_queue()
     n = db.q("SELECT COUNT(*) n FROM cases")[0]["n"] + 1
     cid = f"CASE-{n:04d}"
     wo = db.q("SELECT wo_id FROM work_orders WHERE dma_id=? AND status!='closed' ORDER BY opened_at", (dma_id,))
@@ -83,6 +94,7 @@ def _transition(case_id, to_status, actor, owner, crew_id, note, review_ack, ove
         raise CaseError(f"transition {c['status']} -> {to_status} not allowed")
     violations = []
     if to_status == "assigned":
+        queue = _live_queue()
         if not owner:
             raise CaseError("owner is required to assign")
         selected_crew = None
@@ -93,8 +105,7 @@ def _transition(case_id, to_status, actor, owner, crew_id, note, review_ack, ove
             if crew[0]["status"] != "available":
                 raise CaseError(f"crew {crew_id} is {crew[0]['status']}")
             selected_crew = crew[0]
-        from .service import get_queue
-        item = next((i for i in get_queue()["items"] if i["dma_id"] == c["dma_id"]), None)
+        item = next((i for i in queue["items"] if i["dma_id"] == c["dma_id"]), None)
         if item and item.get("review_required") and not review_ack:
             raise CaseError("review_required: operator must confirm human review before assigning")
         if selected_crew is not None:

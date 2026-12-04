@@ -258,7 +258,10 @@ def create_case(body: CaseCreate):
     item = next((i for i in service.get_queue()["items"] if i["dma_id"] == body.dma_id), None)
     if item is None:
         raise HTTPException(404, "unknown DMA")
-    return cases.create_case(body.dma_id, body.actor, item, body.title)
+    try:
+        return cases.create_case(body.dma_id, body.actor, item, body.title)
+    except cases.CaseError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @app.post("/cases/{case_id}/transition", dependencies=[Depends(require_writable_db)])
