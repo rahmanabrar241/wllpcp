@@ -237,6 +237,7 @@ class CaseTransition(BaseModel):
     crew_id: str | None = Field(default=None, max_length=40)
     note: str | None = Field(default=None, max_length=1000)
     review_ack: bool = False
+    override_reason: str | None = Field(default=None, max_length=300)
 
 
 @app.get("/cases")
@@ -264,7 +265,7 @@ def create_case(body: CaseCreate):
 def case_transition(case_id: str, body: CaseTransition):
     try:
         return cases.transition(case_id, body.to_status, body.actor, body.owner, body.crew_id, body.note,
-                                body.review_ack)
+                                body.review_ack, override_reason=body.override_reason)
     except cases.CaseError as e:
         raise HTTPException(409, str(e))
 

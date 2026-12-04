@@ -2,6 +2,8 @@
 new -> assigned -> acknowledged -> in_progress -> resolved -> closed
 any open state -> escalated -> assigned | resolved
 Nothing is dispatched automatically: every assignment needs a named human actor."""
+from threading import Lock
+
 from . import db
 from .logs import log_event
 from .observability import CASE_TRANS
@@ -17,6 +19,7 @@ TRANSITIONS = {
 }
 WO_TO_CASE = {"open": "new", "assigned": "assigned", "in_progress": "in_progress", "closed": "resolved",
               "escalated": "escalated"}
+_transition_lock = Lock()
 
 
 class CaseError(ValueError):
@@ -57,7 +60,17 @@ def create_case(dma_id, actor, queue_item=None, title=None):
     return get_case(cid)
 
 
-def transition(case_id, to_status, actor, owner=None, crew_id=None, note=None, review_ack=False):
+def transition(case_id, to_status, actor, owner=None, crew_id=None, note=None, review_ack=False,
+               override_reason=None):
+    if override_reason is not None and len(override_reason) > 300:
+        raise CaseError("override_reason must be at most 300 characters")
+    # Serialize the capacity check and assignment for simultaneous API requests.
+    with _transition_lock:
+        return _transition(case_id, to_status, actor, owner, crew_id, note, review_ack,
+                           (override_reason or "").strip())
+
+
+def _transition(case_id, to_status, actor, owner, crew_id, note, review_ack, override_reason):
     c = db.q("SELECT * FROM cases WHERE case_id=?", (case_id,))
     if not c:
         raise CaseError("case not found")
@@ -68,19 +81,34 @@ def transition(case_id, to_status, actor, owner=None, crew_id=None, note=None, r
         raise CaseError("crew can only change on assignment")
     if to_status not in TRANSITIONS.get(c["status"], set()):
         raise CaseError(f"transition {c['status']} -> {to_status} not allowed")
+    violations = []
     if to_status == "assigned":
         if not owner:
             raise CaseError("owner is required to assign")
+        selected_crew = None
         if crew_id is not None:
             crew = db.q("SELECT * FROM crews WHERE crew_id=?", (crew_id,))
             if not crew:
                 raise CaseError("unknown crew")
             if crew[0]["status"] != "available":
                 raise CaseError(f"crew {crew_id} is {crew[0]['status']}")
+            selected_crew = crew[0]
         from .service import get_queue
         item = next((i for i in get_queue()["items"] if i["dma_id"] == c["dma_id"]), None)
         if item and item.get("review_required") and not review_ack:
             raise CaseError("review_required: operator must confirm human review before assigning")
+        if selected_crew is not None:
+            from .ingest import as_of
+            from .intel.impact import STEP_CREW, crew_violations
+
+            needed_type = STEP_CREW.get(item.get("next_step_code")) if item else None
+            active_load = db.q(
+                "SELECT COUNT(*) AS n FROM cases WHERE assigned_crew=? AND case_id<>? "
+                "AND status IN ('assigned','acknowledged','in_progress')", (crew_id, case_id)
+            )[0]["n"]
+            violations = crew_violations(selected_crew, needed_type, as_of(), active_load)
+            if violations and not override_reason:
+                raise CaseError("crew assignment requires override_reason: " + "; ".join(violations))
     upd = {"status": to_status, "updated_at": db.now_iso()}
     if owner:
         upd["owner"] = owner
@@ -88,8 +116,10 @@ def transition(case_id, to_status, actor, owner=None, crew_id=None, note=None, r
         upd["assigned_crew"] = crew_id
     sets = ", ".join(f"{k}=?" for k in upd)
     db.ex(f"UPDATE cases SET {sets} WHERE case_id=?", (*upd.values(), case_id))
-    db.audit("case", case_id, "transition", actor, c["status"], to_status,
-             {"owner": owner or c["owner"], "crew_id": crew_id, "note": note, "review_ack": review_ack})
+    details = {"owner": owner or c["owner"], "crew_id": crew_id, "note": note, "review_ack": review_ack}
+    if violations:
+        details.update(crew_violations=violations, override_reason=override_reason)
+    db.audit("case", case_id, "transition", actor, c["status"], to_status, details)
     CASE_TRANS.labels(to_status=to_status).inc()
     log_event("case_transition", case_id=case_id, from_status=c["status"], to_status=to_status, actor=actor)
     _bump()
