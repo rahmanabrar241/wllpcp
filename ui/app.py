@@ -1,0 +1,261 @@
+"""Operator UI (Streamlit). Talks only to the API. If the API is down it shows the last good queue read-only."""
+import json
+import os
+
+import pandas as pd
+import pydeck as pdk
+import requests
+import streamlit as st
+
+API = os.getenv("API_URL", "http://localhost:8000")
+st.set_page_config(page_title="NRW Leak Command", layout="wide")
+
+
+def api(method, path, **kw):
+    try:
+        r = requests.request(method, f"{API}{path}", timeout=15, **kw)
+        if r.status_code >= 400:
+            return None, f"{r.status_code}: {r.json().get('detail', r.text) if r.headers.get('content-type','').startswith('application/json') else r.text}"
+        return (r.json() if "json" in r.headers.get("content-type", "") else r.text), None
+    except requests.RequestException as e:
+        return None, f"API unreachable: {e.__class__.__name__}"
+
+
+CONF_COLOR = {"high": "🟢", "medium": "🟡", "low": "🔴"}
+
+# ---------------- sidebar ----------------
+st.sidebar.title("💧 NRW Command")
+role = st.sidebar.selectbox("You are", ["Control room coordinator", "Crew / leak detection lead", "NRW analyst"])
+actor = st.sidebar.text_input("Your name (audit trail)", value={"Control room coordinator": "coordinator.demo",
+                                                               "Crew / leak detection lead": "crewlead.demo",
+                                                               "NRW analyst": "analyst.demo"}[role])
+lang = st.sidebar.radio("Alert language", ["English", "বাংলা"], horizontal=True)
+health, herr = api("GET", "/health")
+if herr:
+    st.sidebar.error(f"API: {herr}")
+else:
+    st.sidebar.markdown(f"**API** {'🟢' if health['status']=='ok' else '🟠'} {health['status']}  \n"
+                        f"**Data clock (UTC)** {health['as_of']}  \n"
+                        f"**Ingest** {health['global_ingest_status']}  \n"
+                        f"**Policy** {health['policy_version']}")
+    for s in health.get("sensors", []):
+        icon = {"live": "🟢", "stale": "🟠", "offline": "🔴"}.get(s["feed_status"], "⚪")
+        st.sidebar.caption(f"{icon} {s['sensor_id']} ({s['dma_id']}) {s['feed_status']} · last live {s['last_live_at']}")
+
+queue, qerr = api("GET", "/queue?full=true")
+if qerr:
+    if "last_queue" in st.session_state:
+        queue = st.session_state["last_queue"]
+        st.error(f"⚠️ {qerr} — showing LAST KNOWN queue (read-only). Do not dispatch from this view.")
+    else:
+        st.error(f"⚠️ {qerr}")
+        st.stop()
+else:
+    st.session_state["last_queue"] = queue
+
+# banners
+if queue.get("mode") == "fallback":
+    st.error("FALLBACK RANKER ACTIVE — intelligence/fusion unavailable. All items need manual review.")
+if queue.get("stale_snapshot"):
+    st.warning(f"Serving stored snapshot: {queue.get('snapshot_reason')}")
+if queue.get("global_ingest_status") != "ok":
+    st.warning(f"Ingest status: **{queue['global_ingest_status'].upper()}** — affected DMAs run in degraded mode "
+               "(confidence capped, no high certainty).")
+bad_roles = {k: v for k, v in queue.get("role_status", {}).items() if v != "ok"}
+if bad_roles:
+    st.warning("Role gap: " + "; ".join(f"**{k}** {v}" for k, v in bad_roles.items()))
+
+tab_q, tab_c, tab_i, tab_o = st.tabs(["📋 Priority queue", "🗂️ Cases", "📥 Ingest & scenarios", "🩺 Ops & resilience"])
+
+# ---------------- queue ----------------
+with tab_q:
+    items = queue["items"]
+    rows = []
+    for i in items:
+        rows.append({"Rank": i["rank"], "DMA": i["dma_id"], "Area": i["dma_name"], "Priority": i["priority"],
+                     "Confidence": f"{CONF_COLOR[i['confidence_label']]} {i['confidence_label']} ({i['confidence']:.2f})",
+                     "Review": "⚠️ human review" if i["review_required"] else "",
+                     "Data": "🟠 DEGRADED" if i.get("degraded") else "ok",
+                     "Pattern": i["headline"], "Next step": i["next_step"],
+                     "Crew suggestion": i.get("crew_note") or "",
+                     "Case": f"{i['case']['case_id']} ({i['case']['status']}, {i['case']['owner'] or 'unowned'})" if i.get("case") else "—"})
+    st.caption(f"Data clock {queue['as_of']} · computed {queue['computed_at']} · mode {queue['mode']} · "
+               "ranking = signal (temporal 0.45, hydraulic 0.30, reports 0.25, confidence-weighted) × impact multiplier")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    c1, c2 = st.columns([1, 1])
+    with c1:
+        pts = pd.DataFrame([{"dma": i["dma_id"], "lat": i["lat"], "lon": i["lon"], "priority": i["priority"],
+                             "r": 150 + 12 * i["priority"],
+                             "color": [200, 40, 40, 180] if i["priority"] >= 40 else
+                             ([230, 160, 20, 180] if i["priority"] >= 10 else [40, 140, 80, 160])} for i in items])
+        geo, _ = api("GET", "/geo/boundaries")
+        sites, _ = api("GET", "/reference/critical_sites")
+        layers = [pdk.Layer("ScatterplotLayer", pts, get_position="[lon, lat]", get_radius="r",
+                            get_fill_color="color", pickable=True)]
+        if geo:
+            layers.append(pdk.Layer("GeoJsonLayer", geo, stroked=True, filled=False, get_line_color=[20, 60, 160],
+                                    line_width_min_pixels=2))
+        if sites:
+            layers.append(pdk.Layer("ScatterplotLayer", pd.DataFrame(sites), get_position="[lon, lat]",
+                                    get_radius=60, get_fill_color=[30, 90, 200, 220], pickable=True))
+        st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=pdk.ViewState(latitude=23.78, longitude=90.39,
+                                                                                zoom=11), map_style=None,
+                                 tooltip={"text": "{dma} {name} priority {priority}"}))
+        st.caption("Red/amber/green = priority. Blue dots = critical sites. Outlines = DMA polygons (2 of 8 provided).")
+    with c2:
+        sel = st.selectbox("Inspect DMA", [f"#{i['rank']} {i['dma_id']} — {i['dma_name']}" for i in items])
+        it = items[int(sel.split()[0][1:]) - 1]
+        st.subheader(f"PRIORITY CASE: {it['dma_id']} | Rank #{it['rank']}")
+        st.markdown(f"**Pattern:** {it['headline']}  \n**Confidence:** {CONF_COLOR[it['confidence_label']]} "
+                    f"{it['confidence_label']} ({it['confidence']:.2f})"
+                    + ("  \n**⚠️ Human review required — no auto-dispatch**" if it["review_required"] else ""))
+        st.markdown(f"**Next safe step:** {it['next_step']}")
+        if it.get("crew_note"):
+            st.markdown(f"**Crew (suggestion only):** {it['crew_note']}")
+        if lang == "বাংলা" and it.get("bangla_alert"):
+            st.info(it["bangla_alert"])
+        for cv in it["caveats"]:
+            st.warning(cv)
+        for cf in it.get("conflicts", []):
+            st.error("Signals disagree: " + cf)
+        for n in it.get("narrative", []):
+            st.markdown(f"• {n}")
+
+    if it.get("factors") and "temporal" in it["factors"]:
+        st.markdown("#### Ranking factors")
+        f = it["factors"]
+        fac = pd.DataFrame([{"role": k, "score": v["score"], "confidence": v["confidence"], "weight": v["weight"],
+                             "contribution": v["contribution"], "available": v["available"]}
+                            for k, v in f.items() if k != "impact"])
+        st.dataframe(fac, hide_index=True)
+        st.caption(f"Impact multiplier {f['impact']['multiplier']} (impact score {f['impact']['score']}). "
+                   f"Policy rules fired: {', '.join(it['policy_trace']) or 'none'} · {it['policy_version']}")
+    e1, e2 = st.columns(2)
+    with e1:
+        st.markdown("#### Evidence (inspectable)")
+        for e in it["evidence"]:
+            st.markdown(f"- `{e['role']}` {e['text']}")
+    with e2:
+        st.markdown("#### Alternatives considered")
+        for a in it.get("alternatives", []) or ["—"]:
+            st.markdown(f"- {a}")
+        st.markdown("#### Humans still decide")
+        for h in it.get("human_decides", []):
+            st.markdown(f"- {h}")
+
+    detail, _ = api("GET", f"/dma/{it['dma_id']}")
+    if detail:
+        m = pd.DataFrame(detail["metrics"])
+        if not m.empty:
+            m["ts"] = pd.to_datetime(m["ts"])
+            m["generated"] = m["source"].str.startswith("generated")
+            m["apparent_loss_kl"] = m["inflow_kl"] - m["metered_consumption_kl"]
+            st.markdown("#### Night flow & apparent loss (generated history labelled)")
+            st.line_chart(m.set_index("ts")[["night_flow_kl_h"]])
+            st.line_chart(m.set_index("ts")[["apparent_loss_kl"]])
+            st.caption(f"{int(m['generated'].sum())} generated rows (source=generated:history-v1), "
+                       f"{int((~m['generated']).sum())} real/scenario rows.")
+        if detail["reports"]:
+            st.markdown("#### Citizen reports (de-duplicated clusters)")
+            st.dataframe(pd.DataFrame(detail["reports"])[["report_id", "ts", "channel", "text", "language",
+                                                          "detected_language", "resolve_method", "complaint_type",
+                                                          "cluster_id", "needs_review"]], hide_index=True)
+    if it.get("case"):
+        st.info(f"Open case {it['case']['case_id']} — status {it['case']['status']}, owner {it['case']['owner']}")
+    if st.button(f"Open new case for {it['dma_id']}", disabled=(role == "Crew / leak detection lead")):
+        res, err = api("POST", "/cases", json={"dma_id": it["dma_id"], "actor": actor})
+        st.error(err) if err else st.success(f"Created {res['case_id']}")
+
+# ---------------- cases ----------------
+with tab_c:
+    cs, err = api("GET", "/cases")
+    if err:
+        st.error(err)
+    else:
+        st.dataframe(pd.DataFrame(cs)[["case_id", "dma_id", "wo_id", "title", "status", "owner", "assigned_crew",
+                                       "updated_at"]], hide_index=True, width="stretch")
+        cid = st.selectbox("Case", [c["case_id"] for c in cs])
+        case, _ = api("GET", f"/cases/{cid}")
+        if case:
+            qi = next((i for i in items if i["dma_id"] == case["dma_id"]), None)
+            st.markdown(f"**{case['case_id']}** · {case['dma_id']} · status **{case['status']}** · owner "
+                        f"**{case['owner'] or 'UNOWNED'}** · crew {case['assigned_crew'] or '—'}  \n"
+                        f"Next step: {qi['next_step'] if qi else case['next_step']}")
+            if qi and qi["review_required"]:
+                st.warning("This DMA is flagged review_required. Assignment needs explicit human review confirmation.")
+            with st.form("transition"):
+                to = st.selectbox("Move to", case["allowed_transitions"] or ["(final state)"])
+                crews, _ = api("GET", "/reference/crews")
+                crew_opts = [""] + [f"{c['crew_id']} | {c['crew_type']} | {c['status']}" for c in (crews or [])]
+                owner = st.text_input("Owner (role or person)", value=case["owner"] or "")
+                crew = st.selectbox("Crew (optional)", crew_opts)
+                note = st.text_area("Note")
+                ack = st.checkbox("I reviewed the evidence and caveats (human review)")
+                if st.form_submit_button("Apply"):
+                    res, err = api("POST", f"/cases/{cid}/transition",
+                                   json={"to_status": to, "actor": actor, "owner": owner or None,
+                                         "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
+                                         "review_ack": ack})
+                    st.error(err) if err else st.success(f"{cid} -> {res['status']}")
+            st.markdown("#### Audit trail")
+            st.dataframe(pd.DataFrame(case["audit"])[["ts", "action", "actor", "from_status", "to_status", "details"]],
+                         hide_index=True, width="stretch")
+        st.link_button("Export full audit (CSV)", f"{os.getenv('PUBLIC_API_URL', API)}/audit/export.csv")
+
+# ---------------- ingest ----------------
+with tab_i:
+    st.markdown("Replay a scenario bundle from `Data_Pack/scenarios/` (same as `python -m app.cli scenario X`).")
+    cols = st.columns(6)
+    labels = {"A": "Billing spike", "B": "Report flood", "C": "Stale pressure", "D": "Heat + leak", "E": "WO closure"}
+    for c, (k, v) in zip(cols, labels.items()):
+        if c.button(f"{k}: {v}"):
+            res, err = api("POST", f"/scenario/{k}")
+            st.error(err) if err else st.success(f"Scenario {k}: " + json.dumps(
+                [(r['kind'], r['accepted'], r['rejected']) for r in res['results']]) + f" · rank changes {res['rank_changes']}")
+    if cols[5].button("↺ Reset baseline"):
+        res, err = api("POST", "/admin/reset")
+        st.error(err) if err else st.success("Baseline reloaded (samples + generated history)")
+    st.divider()
+    kind = st.selectbox("Upload CSV as", ["dma_metrics", "citizen_reports", "work_orders", "pressure_events"])
+    up = st.file_uploader("CSV file (e.g. samples/invalid_ingest.csv)", type=["csv"])
+    if up is not None and st.button("Ingest file"):
+        res, err = api("POST", f"/ingest/{kind}?source={up.name}", data=up.getvalue(),
+                       headers={"content-type": "text/csv"})
+        if err:
+            st.error(err)
+        else:
+            st.success(f"accepted {res['accepted']} · rejected {res['rejected']}")
+            for r in res.get("rejections", []):
+                st.error(f"row {r['row_num']}: {'; '.join(r['errors'])}")
+    if st.button("Apply holdout_injection.csv (self-test)"):
+        res, err = api("POST", "/admin/holdout")
+        st.error(err) if err else st.success(f"holdout accepted {res['accepted']}")
+    rej, _ = api("GET", "/rejections")
+    st.markdown("#### Rejection log")
+    if rej:
+        st.dataframe(pd.DataFrame(rej), hide_index=True, width="stretch")
+    rv, _ = api("GET", "/reports/review")
+    st.markdown("#### Reports needing review / language corrected")
+    if rv:
+        st.dataframe(pd.DataFrame(rv)[["report_id", "text", "language", "detected_language", "dma_id_hint",
+                                       "resolve_method", "needs_review"]], hide_index=True)
+
+# ---------------- ops ----------------
+with tab_o:
+    st.markdown("#### Health")
+    st.json(health or {"error": herr})
+    st.markdown("#### Resilience demo — switch an intelligence role off / on")
+    rcols = st.columns(5)
+    for c, r in zip(rcols, ["temporal", "hydraulic", "reports", "impact", "fusion"]):
+        on = (health or {}).get("roles", {}).get(r) == "enabled"
+        if c.button(f"{'Disable' if on else 'Enable'} {r}"):
+            api("POST", f"/admin/roles/{r}?enabled={'false' if on else 'true'}")
+            st.rerun()
+    st.caption("Disabling a role → fusion uses remaining roles and surfaces the gap. Disabling fusion → fallback ranker "
+               "+ manual review on every item.")
+    st.markdown("#### Recent audit / system events")
+    au, _ = api("GET", "/audit?limit=50")
+    if au:
+        st.dataframe(pd.DataFrame(au), hide_index=True, width="stretch")
+    st.markdown(f"Prometheus metrics: `{API}/metrics` · JSON logs: `runtime/logs/app.jsonl`")
