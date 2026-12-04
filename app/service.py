@@ -4,6 +4,7 @@ ranker is used; if everything fails the last stored snapshot is served read-only
 import json
 import time
 import traceback
+from threading import Lock
 
 from . import db
 from .config import MODEL_VERSION, POLICY_VERSION
@@ -15,11 +16,23 @@ from .observability import DEGRADED_DMAS, FUSION_LAT, FUSION_RUNS, REVIEW_DMAS, 
 _last_good = None
 _version = 0          # bumped on every ingest / case change / role toggle
 _cache = {"version": -1, "result": None}
+_reports_cache = {"version": -1, "result": None}
+_reports_lock = Lock()
 
 
 def bump():
     global _version
     _version += 1
+
+
+def get_enriched_reports():
+    """Reuse detail-view enrichment for the current data version."""
+    with _reports_lock:
+        version = _version
+        if _reports_cache["version"] != version:
+            result = reports.enrich_all(current_as_of())
+            _reports_cache.update(version=version, result=result)
+        return _reports_cache["result"]
 
 
 def role_enabled(name):

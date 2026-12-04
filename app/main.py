@@ -106,10 +106,8 @@ def dma_detail(dma_id: str):
         raise HTTPException(404, "unknown DMA")
     metrics = db.q("SELECT dma_id, ts, metered_consumption_kl, night_flow_kl_h, inflow_kl, data_quality_flags, "
                    "source FROM dma_metrics WHERE dma_id=? ORDER BY ts", (dma_id,))
-    from .intel.reports import enrich_all
-    reps = [r for r in enrich_all(ingest.as_of()) if r["dma_id"] == dma_id or r["dma_id_hint"] == dma_id]
-    for r in reps:
-        r.pop("norm", None)
+    reps = [{key: value for key, value in r.items() if key != "norm"}
+            for r in service.get_enriched_reports() if r["dma_id"] == dma_id or r["dma_id_hint"] == dma_id]
     overlays = db.q("SELECT * FROM flag_overlays WHERE dma_id=? ORDER BY applies_at", (dma_id,))
     wos = db.q("SELECT * FROM work_orders WHERE dma_id=?", (dma_id,))
     return {"item": item, "metrics": metrics, "reports": reps, "overlays": overlays, "work_orders": wos,
