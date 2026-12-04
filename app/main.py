@@ -5,7 +5,7 @@ import json
 import time
 import uuid
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
@@ -55,6 +55,11 @@ async def observe(request: Request, call_next):
 def health():
     status = {"status": "ok", "uptime_s": round(time.time() - START), "policy_version": POLICY_VERSION,
               "model_version": MODEL_VERSION}
+    if service.db_failure_simulated():
+        snapshot = service.get_queue()
+        return {**status, "db": "simulated_failure", "status": "degraded",
+                "as_of": snapshot["as_of"], "global_ingest_status": snapshot["global_ingest_status"],
+                "roles": {}, "sensors": [], "last_ingest_at": None, "rejections_total": None}
     try:
         db.q("SELECT 1")
         status["db"] = "ok"
@@ -140,7 +145,12 @@ def reference(table: str):
 
 # ---------------- ingest ----------------
 
-@app.post("/ingest/{kind}")
+def require_writable_db():
+    if service.db_failure_simulated():
+        raise HTTPException(503, "read-only: database unavailable (simulated)")
+
+
+@app.post("/ingest/{kind}", dependencies=[Depends(require_writable_db)])
 async def ingest_csv(kind: str, request: Request, source: str = "api_upload"):
     body = (await request.body()).decode("utf-8", errors="replace")
     if len(body) > 5_000_000:
@@ -158,7 +168,7 @@ async def ingest_csv(kind: str, request: Request, source: str = "api_upload"):
     return res
 
 
-@app.post("/scenario/{letter}")
+@app.post("/scenario/{letter}", dependencies=[Depends(require_writable_db)])
 def scenario(letter: str):
     if letter.upper() not in ingest.SCENARIOS:
         raise HTTPException(404, "scenario must be A-E")
@@ -167,21 +177,30 @@ def scenario(letter: str):
     return res
 
 
-@app.post("/admin/reset")
+@app.post("/admin/reset", dependencies=[Depends(require_writable_db)])
 def reset():
     res = ingest.load_baseline()
     service.bump()
     return {"reset": True, "results": res}
 
 
-@app.post("/admin/holdout")
+@app.post("/admin/holdout", dependencies=[Depends(require_writable_db)])
 def holdout():
     res = ingest.apply_holdout()
     service.bump()
     return res
 
 
-@app.post("/admin/roles/{role}")
+@app.post("/admin/simulate/db_failure")
+def toggle_db_failure(enabled: bool):
+    try:
+        service.simulate_db_failure(enabled)
+    except Exception as e:
+        raise HTTPException(503, f"queue unavailable and no snapshot: {e!r}") from e
+    return {"enabled": enabled}
+
+
+@app.post("/admin/roles/{role}", dependencies=[Depends(require_writable_db)])
 def toggle_role(role: str, enabled: bool):
     if role not in ROLE_NAMES + ["fusion"]:
         raise HTTPException(404, "unknown role")
@@ -227,7 +246,7 @@ def get_case(case_id: str):
     return c
 
 
-@app.post("/cases")
+@app.post("/cases", dependencies=[Depends(require_writable_db)])
 def create_case(body: CaseCreate):
     item = next((i for i in service.get_queue()["items"] if i["dma_id"] == body.dma_id), None)
     if item is None:
@@ -235,7 +254,7 @@ def create_case(body: CaseCreate):
     return cases.create_case(body.dma_id, body.actor, item, body.title)
 
 
-@app.post("/cases/{case_id}/transition")
+@app.post("/cases/{case_id}/transition", dependencies=[Depends(require_writable_db)])
 def case_transition(case_id: str, body: CaseTransition):
     try:
         return cases.transition(case_id, body.to_status, body.actor, body.owner, body.crew_id, body.note,

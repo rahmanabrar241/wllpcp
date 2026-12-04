@@ -18,6 +18,7 @@ _version = 0          # bumped on every ingest / case change / role toggle
 _cache = {"version": -1, "result": None}
 _reports_cache = {"version": -1, "result": None}
 _reports_lock = Lock()
+_db_failure_simulated = False
 
 
 def bump():
@@ -37,6 +38,18 @@ def get_enriched_reports():
 
 def role_enabled(name):
     return db.get_state(f"role_enabled:{name}", True)
+
+
+def db_failure_simulated():
+    return _db_failure_simulated
+
+
+def simulate_db_failure(enabled):
+    global _db_failure_simulated, _last_good
+    if enabled and _last_good is None:
+        _last_good = get_queue()
+    _db_failure_simulated = enabled
+    log_event("db_failure_simulation", enabled=enabled)
 
 
 def _safe(name, fn, *a, **k):
@@ -149,8 +162,15 @@ def compute_queue(store=True):
     return result
 
 
+def _read_only_snapshot(snapshot, reason):
+    return {**snapshot, "stale_snapshot": True, "mode": "read_only_snapshot",
+            "snapshot_reason": reason}
+
+
 def get_queue():
     """Never leave the operator with a blank screen: fall back to the last good / stored snapshot."""
+    if _db_failure_simulated:
+        return _read_only_snapshot(_last_good, "database unavailable (simulated)")
     try:
         if _cache["version"] == _version and _cache["result"] is not None:
             return _cache["result"]
@@ -166,5 +186,4 @@ def get_queue():
             snap = json.loads(rows[0]["payload"]) if rows else None
         if snap is None:
             raise
-        return {**snap, "stale_snapshot": True, "mode": "read_only_snapshot",
-                "snapshot_reason": f"live computation failed: {e!r}"}
+        return _read_only_snapshot(snap, f"live computation failed: {e!r}")

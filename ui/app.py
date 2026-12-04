@@ -281,11 +281,16 @@ with tab_i:
 with tab_o:
     st.markdown("#### Health")
     st.json(health or {"error": herr})
+    db_failure = (health or {}).get("db") == "simulated_failure"
+    if st.button("Restore DB" if db_failure else "Simulate DB failure", disabled=bool(herr)):
+        enabled = "false" if db_failure else "true"
+        message = "Database restored." if db_failure else "Simulated outage. The priority queue is read-only."
+        act("POST", f"/admin/simulate/db_failure?enabled={enabled}", lambda _: [("info", message)])
     st.markdown("#### Resilience demo — switch an intelligence role off / on")
     rcols = st.columns(5)
     for c, r in zip(rcols, ["temporal", "hydraulic", "reports", "impact", "fusion"]):
         on = (health or {}).get("roles", {}).get(r) == "enabled"
-        if c.button(f"{'Disable' if on else 'Enable'} {r}"):
+        if c.button(f"{'Disable' if on else 'Enable'} {r}", disabled=db_failure):
             api("POST", f"/admin/roles/{r}?enabled={'false' if on else 'true'}")
             st.rerun()
     st.caption("Disabling a role → fusion uses remaining roles and surfaces the gap. Disabling fusion → fallback ranker "
