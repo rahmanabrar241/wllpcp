@@ -35,7 +35,7 @@ from scipy.stats import kendalltau  # noqa: E402
 
 from . import db, ingest, service  # noqa: E402
 from .config import DB_PATH, POLICY_VERSION, ROLE_WEIGHTS, ROOT  # noqa: E402
-from .intel import fusion  # noqa: E402
+from .intel import fusion, impact  # noqa: E402
 from .logs import get_logger  # noqa: E402
 
 TYPES = ["leak", "billing", "heat", "report_flood", "stale", "normal"]
@@ -108,6 +108,30 @@ def inject(rng, trial, kind, target, neutral):
     return params
 
 
+def inject_leaks(leaks, neutral):
+    """Neutral row for every DMA, night-flow leak (+pct%) on each DMA in `leaks` {dma_id: pct}."""
+    rows = []
+    for dma, n in neutral.items():
+        nf, inf = n["night"], n["inflow"]
+        if dma in leaks:
+            nf = n["night"] * (1 + leaks[dma] / 100)
+            inf = n["inflow"] + (nf - n["night"]) * 24
+        rows.append(metrics_row(dma, n["metered"], nf, inf))
+    _check(ingest.ingest_rows("dma_metrics", rows, SOURCE), len(rows))
+
+
+def site_split():
+    """DMAs with / without a critical site, as the impact role itself sees them (in DMA or within radius)."""
+    with_site, without = {}, []
+    for d in db.q("SELECT * FROM dma_master ORDER BY dma_id"):
+        sites = impact.analyse_dma(d, None)["data"]["critical_sites"]
+        if sites:
+            with_site[d["dma_id"]] = sorted({s["site_type"] for s in sites})
+        else:
+            without.append(d["dma_id"])
+    return with_site, without
+
+
 def _check(res, expected):
     if res.get("accepted") != expected or res.get("rejected"):
         raise RuntimeError(f"synthetic ingest rejected rows: {res}")
@@ -174,7 +198,37 @@ def compute_without(role):
 
 
 # ---------------- main loop ----------------
-def run(n=40, seed=7, out=None, perturbations=50):
+def run_dual(drng, k):
+    """Competing leaks: two DMAs, same night-flow uplift (+/-5% of each other), exactly one with a critical site.
+    Records whether the critical-site DMA ranks first with all roles on, and whether impact-off flips the order."""
+    out = []
+    for t in range(k):
+        ingest.load_baseline()
+        neutral = neutral_rows()
+        with_site, without = site_split()
+        site_dma, other = drng.choice(sorted(with_site)), drng.choice(without)
+        p = drng.uniform(8, 40)
+        q = p * drng.uniform(0.95, 1.05)
+        p_site, p_other = (p, q) if drng.random() < 0.5 else (q, p)
+        inject_leaks({site_dma: p_site, other: p_other}, neutral)
+        service.bump()
+        on = {i["dma_id"]: i for i in service.compute_queue(store=False)["items"]}
+        off = {i["dma_id"]: i for i in compute_without("impact")["items"]}
+        first_on = on[site_dma]["rank"] < on[other]["rank"]
+        first_off = off[site_dma]["rank"] < off[other]["rank"]
+        out.append({"trial": t, "site_dma": site_dma, "site_types": with_site[site_dma], "other": other,
+                    "pct_site": round(p_site, 1), "pct_other": round(p_other, 1),
+                    "exposure_site": on[site_dma]["role_details"]["impact"]["critical_exposure"],
+                    "pop_site": on[site_dma]["role_details"]["impact"]["population"],
+                    "pop_other": on[other]["role_details"]["impact"]["population"],
+                    "rank_on": (on[site_dma]["rank"], on[other]["rank"]),
+                    "rank_off": (off[site_dma]["rank"], off[other]["rank"]),
+                    "prio_on": (on[site_dma]["priority"], on[other]["priority"]),
+                    "site_first_on": first_on, "flipped": first_on != first_off})
+    return out
+
+
+def run(n=40, seed=7, out=None, perturbations=50, dual=6):
     if Path(DB_PATH).resolve() == (ROOT / "runtime" / "water.db").resolve():
         raise RuntimeError("refusing to run on runtime/water.db - use a scratch DB_PATH")
     t0 = time.perf_counter()
@@ -219,6 +273,8 @@ def run(n=40, seed=7, out=None, perturbations=50):
                            "pred": {d: predicted(i) for d, i in items.items()},
                            "rank": it["rank"], "step": it["next_step_code"], "review": it["review_required"],
                            "degraded": it["degraded"], "confidence": it["confidence"], "ablation": ablation})
+        # separate random stream, run after the main trials: the 40 main trials' draws and numbers are unchanged
+        duals = run_dual(random.Random(seed + 2), dual)
     finally:
         ROLE_WEIGHTS.update(default_w)
         for r in ROLES + ["fusion"]:
@@ -227,6 +283,8 @@ def run(n=40, seed=7, out=None, perturbations=50):
         for h, lvl in zip(logger.handlers, old_levels):
             h.setLevel(lvl)
     res = summarise(trials, taus, n, seed, perturbations, time.perf_counter() - t0)
+    res["dual"] = {"n": len(duals), "site_first_on": sum(d["site_first_on"] for d in duals),
+                   "flipped": sum(d["flipped"] for d in duals), "trials": duals}
     if out:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         Path(out).write_text(render(res), encoding="utf-8")
@@ -319,6 +377,21 @@ def render(r):
                  f"{whole} |")
     L += ["", "Note: impact only scales priority by 0.6-1.0, so it can reorder DMAs only when their signals are "
           "close; DMAs with no signal (priority 0) tie and are ordered by dma_id in both runs."]
+    du = r["dual"]
+    L += ["", "## Competing leaks (one crew)", "",
+          f"{du['n']} extra trials (separate random stream, seed {r['seed']}+2; not counted in the tables above): two "
+          "DMAs get the same night-flow uplift (+/-5% of each other); exactly one has a critical site as the impact "
+          "role sees it (in the DMA or within the critical radius). Impact also weighs population and estimated loss "
+          "volume, and some DMAs carry hydraulic signals, so 'impact off' isolates the impact role's effect.", "",
+          "| check | result |", "|---|---|",
+          f"| critical-site DMA ranked first (all roles on) | {du['site_first_on']}/{du['n']} |",
+          f"| order flipped with impact off | {du['flipped']}/{du['n']} |", "",
+          "| # | critical-site DMA (sites) | uplift | other DMA | uplift | population site / other | "
+          "ranks on (site, other) | priorities on | ranks impact off |", "|---|---|---|---|---|---|---|---|---|"]
+    for d in du["trials"]:
+        L.append(f"| {d['trial']} | {d['site_dma']} ({', '.join(d['site_types'])}) | {d['pct_site']}% | {d['other']} | "
+                 f"{d['pct_other']}% | {d['pop_site']:,} / {d['pop_other']:,} | {d['rank_on'][0]}, {d['rank_on'][1]} | "
+                 f"{d['prio_on'][0]}, {d['prio_on'][1]} | {d['rank_off'][0]}, {d['rank_off'][1]} |")
     L += ["", "## Weight sensitivity", "",
           f"{s['perturbations']} random perturbations of ROLE_WEIGHTS (each weight x U(0.8, 1.2)), applied to every "
           f"trial ({s['pairs']} rankings). Kendall tau of the full 8-DMA ranking vs default weights: "
@@ -371,10 +444,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Synthetic evaluation of the leak prioritisation platform")
     ap.add_argument("--n", type=int, default=40)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--dual", type=int, default=6, help="competing-leak trials (critical site vs none)")
     ap.add_argument("--out", default=str(ROOT / "docs" / "synthetic_eval_results.md"))
     a = ap.parse_args(argv)
-    r = run(n=a.n, seed=a.seed, out=a.out)
+    r = run(n=a.n, seed=a.seed, out=a.out, dual=a.dual)
     print("\n".join(summary_lines(r)))
+    print(f"competing leaks: critical-site DMA first {r['dual']['site_first_on']}/{r['dual']['n']}, "
+          f"order flipped with impact off {r['dual']['flipped']}/{r['dual']['n']}")
     print(f"runtime {r['seconds']} s  ->  {a.out}")
 
 

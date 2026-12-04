@@ -1,6 +1,6 @@
 # Synthetic evaluation
 
-`python -m app.eval_synthetic` - N=40 trials, seed 7, policy fusion-policy-1.0, runtime 99.9 s, scratch database. Labels exist only in `app/eval_synthetic.py`; the ranking never sees them.
+`python -m app.eval_synthetic` - N=40 trials, seed 7, policy fusion-policy-1.0, runtime 120.7 s, scratch database. Labels exist only in `app/eval_synthetic.py`; the ranking never sees them.
 
 Each trial: baseline reload, every DMA gets a neutral 2025-12-02 row (median of its own generated history, so the real leaks in the organiser samples do not carry over), then ONE event in a random DMA (type balanced across trials). Detection is counted over every (trial, DMA) pair: the target DMA should show its event, every other DMA should show nothing.
 
@@ -37,6 +37,24 @@ Whole-ranking columns compare the full 8-DMA order with all roles on, over all t
 | impact off | 100% | 1.00 | 100% | 1.000 | 1.000 | 0% | 0.00 |
 
 Note: impact only scales priority by 0.6-1.0, so it can reorder DMAs only when their signals are close; DMAs with no signal (priority 0) tie and are ordered by dma_id in both runs.
+
+## Competing leaks (one crew)
+
+6 extra trials (separate random stream, seed 7+2; not counted in the tables above): two DMAs get the same night-flow uplift (+/-5% of each other); exactly one has a critical site as the impact role sees it (in the DMA or within the critical radius). Impact also weighs population and estimated loss volume, and some DMAs carry hydraulic signals, so 'impact off' isolates the impact role's effect.
+
+| check | result |
+|---|---|
+| critical-site DMA ranked first (all roles on) | 4/6 |
+| order flipped with impact off | 3/6 |
+
+| # | critical-site DMA (sites) | uplift | other DMA | uplift | population site / other | ranks on (site, other) | priorities on | ranks impact off |
+|---|---|---|---|---|---|---|---|---|
+| 0 | DMA-MDP-007 (school) | 16.0% | DMA-MOT-012 | 16.5% | 55,000 / 12,000 | 1, 2 | 57.9, 47.0 | 2, 1 |
+| 1 | DMA-JTR-002 (hospital) | 35.2% | DMA-UTT-011 | 36.7% | 47,000 / 38,000 | 1, 2 | 67.1, 54.9 | 2, 1 |
+| 2 | DMA-DHN-003 (clinic) | 14.0% | DMA-UTT-011 | 13.4% | 31,000 / 38,000 | 2, 1 | 45.7, 50.7 | 2, 1 |
+| 3 | DMA-MDP-007 (school) | 13.4% | DMA-MDP-019 | 12.8% | 55,000 / 61,000 | 1, 2 | 57.3, 51.8 | 2, 1 |
+| 4 | DMA-DHN-003 (clinic) | 34.6% | DMA-UTT-011 | 33.3% | 31,000 / 38,000 | 2, 1 | 48.8, 54.3 | 2, 1 |
+| 5 | DMA-GUL-014 (clinic, school) | 31.2% | DMA-MDP-019 | 31.0% | 42,000 / 61,000 | 1, 2 | 70.7, 59.1 | 1, 2 |
 
 ## Weight sensitivity
 

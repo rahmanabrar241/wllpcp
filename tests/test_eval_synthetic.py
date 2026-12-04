@@ -7,7 +7,7 @@ from app.config import ROLE_WEIGHTS
 def test_eval_synthetic_smoke(tmp_path):
     before = dict(ROLE_WEIGHTS)
     out = tmp_path / "synthetic_eval_results.md"
-    r = ev.run(n=3, seed=7, out=out, perturbations=5)
+    r = ev.run(n=3, seed=7, out=out, perturbations=5, dual=2)
     text = out.read_text(encoding="utf-8")
     for heading in ("## Detection per event type", "## Safe-behaviour checks", "## Ablation", "## Weight sensitivity",
                     "## Summary", "## Trials"):
@@ -24,6 +24,12 @@ def test_eval_synthetic_smoke(tmp_path):
         assert 0.0 <= a["order_changed"] <= 1.0 and 0.0 <= a["rank_shift"] <= 7.0
         assert (a["order_changed"] == 0.0) == (a["rank_shift"] == 0.0)
     assert "ranking tau mean" in text
+    du = r["dual"]  # competing leaks: one critical-site DMA vs one without
+    assert "## Competing leaks (one crew)" in text and du["n"] == 2 == len(du["trials"])
+    assert 0 <= du["site_first_on"] <= 2 and 0 <= du["flipped"] <= 2
+    for d in du["trials"]:
+        assert d["site_dma"] != d["other"] and d["site_types"] and d["exposure_site"] > 0
+        assert abs(d["pct_site"] - d["pct_other"]) <= 0.05 * max(d["pct_site"], d["pct_other"]) + 0.1
     # state restored: weights and every role switch
     assert dict(ROLE_WEIGHTS) == before
     assert all(service.role_enabled(x) for x in ev.ROLES + ["fusion"])
