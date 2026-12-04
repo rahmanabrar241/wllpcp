@@ -1,6 +1,7 @@
 """Operator UI (Streamlit). Talks only to the API. If the API is down it shows the last good queue read-only."""
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import pydeck as pdk
@@ -34,6 +35,12 @@ def act(method, path, done, **kw):
 
 
 CONF_COLOR = {"high": "🟢", "medium": "🟡", "low": "🔴"}
+BST = timezone(timedelta(hours=6), "BST")  # Bangladesh Standard Time, no daylight saving
+
+
+def clock_text(iso_utc):
+    t = datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
+    return f"{t:%Y-%m-%d %H:%M} UTC · {t.astimezone(BST):%Y-%m-%d %H:%M} BST (UTC+6)"
 
 # ---------------- sidebar ----------------
 st.sidebar.title("💧 NRW Command")
@@ -64,6 +71,14 @@ if qerr:
         st.stop()
 else:
     st.session_state["last_queue"] = queue
+
+# header: data clock
+clock_iso = (health or {}).get("as_of") or queue.get("as_of")
+if clock_iso:
+    st.markdown(f"#### 🕒 Data clock: {clock_text(clock_iso)}" + ("  (last known)" if herr else ""))
+st.caption("Data clock = time of the latest ingested reading; ranking, ages and 'last live' times are relative to it. "
+           "Audit times for human actions (open case, assign, acknowledge, ...) are wall-clock UTC - when the operator "
+           "clicked - so they are later than the data clock. Rows imported from work orders keep the work order's time.")
 
 # banners
 if queue.get("mode") == "fallback":
@@ -212,6 +227,8 @@ with tab_c:
                               "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
                               "review_ack": ack})
             st.markdown("#### Audit trail")
+            st.caption("ts is UTC. Human actions: wall-clock time of the click. Work-order rows: the work order's "
+                       "own (data) time.")
             st.dataframe(pd.DataFrame(case["audit"])[["ts", "action", "actor", "from_status", "to_status", "details"]],
                          hide_index=True, width="stretch")
         st.link_button("Export full audit (CSV)", f"{os.getenv('PUBLIC_API_URL', API)}/audit/export.csv")

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -183,6 +184,15 @@ def test_demo_script_walkthrough(api, monkeypatch):
     at = click(at, "Ingest file", "ingest invalid file")
     assert any("accepted 0 · rejected 6" in s for s in texts(at.success)), texts(at.error)
     assert sum(e.startswith("row ") for e in texts(at.error)) == 6
+
+
+def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
+    monkeypatch.setenv("API_URL", API)
+    at = fresh("header")
+    t = datetime.fromisoformat(requests.get(f"{API}/health", timeout=10).json()["as_of"].replace("Z", "+00:00"))
+    want = f"{t:%Y-%m-%d %H:%M} UTC · {t + timedelta(hours=6):%Y-%m-%d %H:%M} BST (UTC+6)"
+    assert any(want in m for m in texts(at.markdown)), f"header missing {want!r}"
+    assert any("wall-clock" in c for c in texts(at.caption)), "audit wall-clock note missing"
 
 
 def test_ui_shows_fresh_data_right_after_actions(api, monkeypatch):
