@@ -74,9 +74,21 @@ def ok(at, step):
     return at
 
 
-def fresh(step):
-    at = AppTest.from_file(str(ROOT / "ui" / "app.py"), default_timeout=60)
-    return ok(at.run(), step)
+QUEUE, CASES, INGEST, OPS = "Priority queue", "Cases", "Ingest & scenarios", "Ops & resilience"
+
+
+def nav(at):
+    return at.segmented_control(key="nav")
+
+
+def go(at, section):
+    """Switch section with the navigation control (only the active section is drawn)."""
+    return ok(nav(at).set_value(section).run(), f"go {section}")
+
+
+def fresh(step, section=QUEUE):
+    at = ok(AppTest.from_file(str(ROOT / "ui" / "app.py"), default_timeout=60).run(), step)
+    return at if section == QUEUE else go(at, section)
 
 
 def widget(items, label):
@@ -110,14 +122,14 @@ def test_demo_script_walkthrough(api, monkeypatch):
     monkeypatch.setenv("API_URL", API)  # ui/app.py reads this at script start
 
     # Baseline + Bangla
-    at = fresh("baseline")
+    at = fresh("baseline", INGEST)
     at = click(at, "↺ Reset baseline", "reset")
     assert any("Baseline reloaded" in s for s in texts(at.success)), texts(at.error)
     at = fresh("after reset")
     at = ok(widget(at.radio, "Alert language").set_value("বাংলা").run(), "bangla")
 
     # Scenario B
-    at = click(fresh("pre-B"), "B: Report flood", "scenario B")
+    at = click(fresh("pre-B", INGEST), "B: Report flood", "scenario B")
     assert any("Scenario B" in s for s in texts(at.success)), texts(at.error)
     at = fresh("after B")
     row = queue_row(at, "DMA-DHN-003")
@@ -138,8 +150,8 @@ def test_demo_script_walkthrough(api, monkeypatch):
     assert any("red = priority 40+" in c for c in texts(at.caption))
 
     # Reset -> Scenario C
-    at = click(fresh("pre-reset C"), "↺ Reset baseline", "reset before C")
-    at = click(fresh("pre-C"), "C: Stale pressure", "scenario C")
+    at = click(fresh("pre-reset C", INGEST), "↺ Reset baseline", "reset before C")
+    at = click(fresh("pre-C", INGEST), "C: Stale pressure", "scenario C")
     at = fresh("after C")
     assert any("DEGRADED" in w for w in texts(at.warning))
     assert "Degraded" in queue_row(at, "DMA-GUL-014")["Flags"]
@@ -154,7 +166,7 @@ def test_demo_script_walkthrough(api, monkeypatch):
                if c["dma_id"] == "DMA-GUL-014" and c["status"] not in ("resolved", "closed"))
 
     def apply(to, ack, step, owner="crew_lead_night", crew="CREW-N1"):
-        a = fresh(step)
+        a = fresh(step, CASES)
         pick(a, "Case", cid)
         a = ok(a.run(), step + " select case")
         pick(a, "Move to", to)
@@ -180,19 +192,19 @@ def test_demo_script_walkthrough(api, monkeypatch):
     assert {"assigned", "acknowledged", "in_progress"} <= {a["to_status"] for a in case["audit"]}
 
     # Resilience: reports off/on, fusion off/on
-    at = click(fresh("pre reports off"), "Disable reports", "disable reports")
+    at = click(fresh("pre reports off", OPS), "Disable reports", "disable reports")
     at = fresh("reports off")
     assert any("Role gap" in w for w in texts(at.warning))
     assert at.dataframe[0].value["Flags"].str.contains("Needs review").all()
-    at = click(at, "Enable reports", "enable reports")
-    at = click(fresh("pre fusion off"), "Disable fusion", "disable fusion")
+    at = click(go(at, OPS), "Enable reports", "enable reports")
+    at = click(fresh("pre fusion off", OPS), "Disable fusion", "disable fusion")
     at = fresh("fusion off")
     assert any("FALLBACK RANKER ACTIVE" in e for e in texts(at.error))
-    at = click(at, "Enable fusion", "enable fusion")
+    at = click(go(at, OPS), "Enable fusion", "enable fusion")
     assert not any("FALLBACK RANKER ACTIVE" in e for e in texts(fresh("fusion on").error))
 
     # Invalid ingest upload
-    at = fresh("pre upload")
+    at = fresh("pre upload", INGEST)
     pick(at, "Upload CSV as", "dma_metrics")
     csv = (ROOT / "Data_Pack" / "samples" / "invalid_ingest.csv").read_bytes()
     at.file_uploader[0].upload("invalid_ingest.csv", csv, "text/csv")
@@ -202,7 +214,26 @@ def test_demo_script_walkthrough(api, monkeypatch):
     assert sum(e.startswith("row ") for e in texts(at.error)) == 6
 
 
-ALLOWED_SYMBOLS = set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
+def test_action_keeps_current_section(api, monkeypatch):
+    """Bug: with st.tabs, clicking scenario A on the Ingest tab jumped to the Priority queue tab on st.rerun().
+    The selected section must survive the rerun, and only the active section is drawn."""
+    monkeypatch.setenv("API_URL", API)
+    at = fresh("start")
+    assert nav(at).options == [QUEUE, CASES, INGEST, OPS] and nav(at).value == QUEUE
+    at = click(go(at, INGEST), "A: Billing spike", "scenario A")
+    assert any("Scenario A" in s for s in texts(at.success)), texts(at.error)
+    assert nav(at).value == INGEST, "section changed after the action's rerun"
+    assert "Upload CSV as" in [s.label for s in at.selectbox]  # ingest section drawn ...
+    assert "Inspect DMA" not in [s.label for s in at.selectbox]  # ... priority queue section not drawn
+    at = ok(nav(at).set_value(None).run(), "click the selected section again")  # deselect -> stay put
+    assert nav(at).value == INGEST and "Upload CSV as" in [s.label for s in at.selectbox]
+    at = click(go(at, OPS), "Disable temporal", "disable a role (st.rerun outside act)")
+    assert nav(at).value == OPS
+    at = click(at, "Enable temporal", "re-enable role")
+    assert nav(at).value == OPS
+
+
+ALLOWED_SYMBOLS =set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
 
 
 def emoji_found(source):
@@ -233,8 +264,8 @@ def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
 
 def test_review_rows_tinted_and_contribution_chart(api, monkeypatch):
     monkeypatch.setenv("API_URL", API)
-    at = click(fresh("start"), "↺ Reset baseline", "reset")
-    at = click(at, "B: Report flood", "scenario B")
+    at = click(fresh("start", INGEST), "↺ Reset baseline", "reset")
+    at = go(click(at, "B: Report flood", "scenario B"), QUEUE)
     df = at.dataframe[0]
     review_rows = {i for i, v in enumerate(df.value["Flags"]) if "Needs review" in v}
     css_blocks = df.proto.arrow_data.styler.styles.split("}")
@@ -253,17 +284,18 @@ def test_review_rows_tinted_and_contribution_chart(api, monkeypatch):
 
 
 def test_ui_shows_fresh_data_right_after_actions(api, monkeypatch):
-    """One continuous session, like a real operator (tab switches do not rerun Streamlit): the run right after
-    a scenario click / case transition must already show the new state, not the pre-click data."""
+    """One continuous session, like a real operator: after a scenario click / case transition the UI must show
+    the new state, not the pre-click data."""
     monkeypatch.setenv("API_URL", API)
-    at = click(fresh("start"), "↺ Reset baseline", "reset")
-    at = click(at, "B: Report flood", "scenario B (same session)")
+    at = click(fresh("start", INGEST), "↺ Reset baseline", "reset")
+    at = go(click(at, "B: Report flood", "scenario B (same session)"), QUEUE)
     api_q = {i["dma_id"]: i for i in requests.get(f"{API}/queue", timeout=30).json()["items"]}
     assert queue_row(at, "DMA-DHN-003")["Priority"] == api_q["DMA-DHN-003"]["priority"], \
         "queue tab still shows pre-scenario data after clicking B"
 
     cid = next(c["case_id"] for c in requests.get(f"{API}/cases", timeout=10).json()
                if c["dma_id"] == "DMA-GUL-014" and c["status"] not in ("resolved", "closed"))
+    at = go(at, CASES)
     pick(at, "Case", cid)
     at = ok(at.run(), "select case")
     pick(at, "Move to", "assigned")

@@ -25,8 +25,8 @@ def api(method, path, **kw):
 
 def act(method, path, done, **kw):
     """Operator action that changes data. On success, keep the outcome messages and rerun the script so the queue,
-    cases and audit on every tab are fetched AFTER the change (Streamlit draws top-down; switching tabs does not
-    rerun). On error, show it in place and do not rerun."""
+    cases and audit are fetched AFTER the change (Streamlit draws top-down). The section selector lives in
+    session_state["nav"], so the operator stays in the same section after the rerun. On error, show it in place and do not rerun."""
     res, err = api(method, path, **kw)
     if err:
         st.error(err)
@@ -119,11 +119,26 @@ if bad_roles:
 for level, msg in st.session_state.pop("flash", []):  # outcome of the action that triggered this rerun
     getattr(st, level)(msg)
 
-tab_q, tab_c, tab_i, tab_o = st.tabs(["Priority queue", "Cases", "Ingest & scenarios", "Ops & resilience"])
+# Section navigation. st.tabs forgets the selected tab on st.rerun() (it jumped back to the first tab after every
+# action), so the section lives in session_state["nav"] and only the active section is drawn.
+SECTIONS = ["Priority queue", "Cases", "Ingest & scenarios", "Ops & resilience"]
+st.session_state.setdefault("nav", SECTIONS[0])
+
+
+def _keep_section():
+    """Clicking the already-selected section would deselect it (None); keep the last section instead."""
+    if st.session_state.get("nav") not in SECTIONS:
+        st.session_state["nav"] = st.session_state.get("nav_last", SECTIONS[0])
+    st.session_state["nav_last"] = st.session_state["nav"]
+
+
+nav = st.segmented_control("Section", SECTIONS, key="nav", on_change=_keep_section, label_visibility="collapsed")
+if nav not in SECTIONS:
+    nav = st.session_state.get("nav_last", SECTIONS[0])
+items = queue["items"]
 
 # ---------------- queue ----------------
-with tab_q:
-    items = queue["items"]
+if nav == "Priority queue":
     rows, full_rows = [], []
     for i in items:
         flags = (["Needs review"] if i["review_required"] else []) + (["🟠 Degraded"] if i.get("degraded") else [])
@@ -253,7 +268,7 @@ with tab_q:
             json={"dma_id": it["dma_id"], "actor": actor})
 
 # ---------------- cases ----------------
-with tab_c:
+elif nav == "Cases":
     cs, err = api("GET", "/cases")
     if err:
         st.error(err)
@@ -290,7 +305,7 @@ with tab_c:
         st.link_button("Export full audit (CSV)", f"{os.getenv('PUBLIC_API_URL', API)}/audit/export.csv")
 
 # ---------------- ingest ----------------
-with tab_i:
+elif nav == "Ingest & scenarios":
     st.markdown("Replay a scenario bundle from `Data_Pack/scenarios/` (same as `python -m app.cli scenario X`).")
     cols = st.columns(6)
     labels = {"A": "Billing spike", "B": "Report flood", "C": "Stale pressure", "D": "Heat + leak", "E": "WO closure"}
@@ -322,7 +337,7 @@ with tab_i:
                                        "resolve_method", "needs_review"]], hide_index=True)
 
 # ---------------- ops ----------------
-with tab_o:
+elif nav == "Ops & resilience":
     st.markdown("#### Health")
     st.json(health or {"error": herr})
     db_failure = (health or {}).get("db") == "simulated_failure"
