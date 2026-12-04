@@ -16,7 +16,7 @@ flowchart LR
     DB --> R[3 Citizen reports NLP<br/>gazetteer, TF-IDF dedup, viral dampening]
     T --> I[4 Impact ranker<br/>critical sites, population, NRW band]
   end
-  T --> F{Fusion policy R1-R9}
+  T --> F{Fusion policy R1-R11}
   H --> F
   R --> F
   I --> F
@@ -62,3 +62,20 @@ priority   = 100 · signal · (0.6 + 0.4 · impact)
 confidence = Σ w_r·c_r / Σ w_r  → rule adjustments (agreement +0.10, conflict −0.15, role missing ×0.8)
              → caps (stale 0.50, offline 0.35)
 ```
+
+## Fusion rules
+Source of truth: `app/intel/fusion.py` docstring. Every rule that fires is listed in the item's policy trace.
+
+| Rule | When | Effect |
+|---|---|---|
+| R1 billing artifact | metered up, inflow flat | desk review, not a leak; no field dispatch |
+| R2 reports up, SCADA flat | complaints without hydraulic evidence | verification-first, hydraulic confidence ×0.5, confidence −0.15, `review_required` |
+| R3 silent loss | loss signal without complaints | noted, no penalty |
+| R4 agreement | ≥2 roles strong | confidence +0.10 (max 0.90) |
+| R5 stale / offline data | feed stale or offline | degraded mode, confidence cap 0.50 / 0.35, rank inputs frozen, `review_required` |
+| R6 role unavailable | role error or switched off | fuse remaining roles, surface the gap, confidence ×0.8, `review_required` |
+| R7 multi-cause | night-flow uplift + demand surge | combined narrative |
+| R8 recently repaired | WO closed (leak_repaired) < 72 h and metrics normal | monitor, priority ×0.5 |
+| R9 low confidence | confidence < 0.5 | `review_required` (no auto-dispatch exists at all) |
+| R10 verification-first | next step is `verify_reports` | `review_required`, confidence cap 0.60 |
+| R11 flood needs verification | step would be monitor but reports show a report flood | next step `verify_reports` (priority unchanged; R10 then adds review + cap) — a flood is never left at monitor |
