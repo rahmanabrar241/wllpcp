@@ -64,12 +64,14 @@ def transition(case_id, to_status, actor, owner=None, crew_id=None, note=None, r
     c = c[0]
     if not actor:
         raise CaseError("actor is required (human ownership)")
+    if crew_id is not None and to_status != "assigned":
+        raise CaseError("crew can only change on assignment")
     if to_status not in TRANSITIONS.get(c["status"], set()):
         raise CaseError(f"transition {c['status']} -> {to_status} not allowed")
     if to_status == "assigned":
         if not owner:
             raise CaseError("owner is required to assign")
-        if crew_id:
+        if crew_id is not None:
             crew = db.q("SELECT * FROM crews WHERE crew_id=?", (crew_id,))
             if not crew:
                 raise CaseError("unknown crew")
@@ -83,7 +85,7 @@ def transition(case_id, to_status, actor, owner=None, crew_id=None, note=None, r
     if owner:
         upd["owner"] = owner
     if crew_id is not None:
-        upd["assigned_crew"] = crew_id or None
+        upd["assigned_crew"] = crew_id
     sets = ", ".join(f"{k}=?" for k in upd)
     db.ex(f"UPDATE cases SET {sets} WHERE case_id=?", (*upd.values(), case_id))
     db.audit("case", case_id, "transition", actor, c["status"], to_status,
