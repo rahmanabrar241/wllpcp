@@ -121,7 +121,8 @@ def test_demo_script_walkthrough(api, monkeypatch):
     assert any("Scenario B" in s for s in texts(at.success)), texts(at.error)
     at = fresh("after B")
     row = queue_row(at, "DMA-DHN-003")
-    assert row["Review"] == "⚠️ human review"
+    assert "Needs review" in row["Flags"]
+    assert row["Next step"] == "Verify reports"
     at = ok(pick(at, "Inspect DMA", "DMA-DHN-003").run(), "inspect DHN-003")
     assert any("Verification-first" in m for m in texts(at.markdown))
     assert any("Signals disagree" in e for e in texts(at.error))
@@ -131,8 +132,11 @@ def test_demo_script_walkthrough(api, monkeypatch):
     at = click(fresh("pre-C"), "C: Stale pressure", "scenario C")
     at = fresh("after C")
     assert any("DEGRADED" in w for w in texts(at.warning))
-    assert queue_row(at, "DMA-GUL-014")["Data"] == "🟠 DEGRADED"
-    assert queue_row(at, "DMA-DHN-003")["Data"] == "ok"
+    assert "Degraded" in queue_row(at, "DMA-GUL-014")["Flags"]
+    assert queue_row(at, "DMA-GUL-014")["Next step"].startswith("Provisional")
+    assert "Degraded" not in queue_row(at, "DMA-DHN-003")["Flags"]
+    full = at.dataframe[1].value  # full details table (expander) keeps every column
+    assert {"Pattern", "Next step (full)", "Crew suggestion", "Case"} <= set(full.columns)
     assert any("stale" in c for c in texts(at.sidebar.caption))
 
     # Case flow on GUL-014 (review_required under C)
@@ -169,7 +173,7 @@ def test_demo_script_walkthrough(api, monkeypatch):
     at = click(fresh("pre reports off"), "Disable reports", "disable reports")
     at = fresh("reports off")
     assert any("Role gap" in w for w in texts(at.warning))
-    assert (at.dataframe[0].value["Review"] == "⚠️ human review").all()
+    assert at.dataframe[0].value["Flags"].str.contains("Needs review").all()
     at = click(at, "Enable reports", "enable reports")
     at = click(fresh("pre fusion off"), "Disable fusion", "disable fusion")
     at = fresh("fusion off")
@@ -209,7 +213,7 @@ def test_review_rows_tinted_and_contribution_chart(api, monkeypatch):
     at = click(fresh("start"), "↺ Reset baseline", "reset")
     at = click(at, "B: Report flood", "scenario B")
     df = at.dataframe[0]
-    review_rows = {i for i, v in enumerate(df.value["Review"]) if v}
+    review_rows = {i for i, v in enumerate(df.value["Flags"]) if "Needs review" in v}
     css_blocks = df.proto.arrow_data.styler.styles.split("}")
     tinted = {int(n) for b in css_blocks if "250, 178, 25" in b for n in re.findall(r"_row(\d+)_", b)}
     assert review_rows and tinted == review_rows, (review_rows, tinted)

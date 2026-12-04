@@ -41,6 +41,17 @@ BAR_COLOR = "#2a78d6"  # single-series blue; >= 3:1 on Streamlit light (#ffffff)
 REVIEW_TINT = "background-color: rgba(250, 178, 25, 0.18)"  # pale warning amber; rows also carry the ⚠️ label
 
 
+STEP_SHORT = {"acoustic_verify": "Acoustic verify", "verify_reports": "Verify reports",
+              "billing_review": "Billing review", "pressure_check": "Pressure check", "monitor": "Monitor"}
+
+
+def short_step(item, mode):
+    if mode == "fallback":
+        return "Manual review"
+    s = STEP_SHORT.get(item.get("next_step_code"), item.get("next_step", ""))
+    return f"Provisional: {s.lower()}" if item.get("degraded") and item.get("next_step_code") != "monitor" else s
+
+
 def clock_text(iso_utc):
     t = datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
     return f"{t:%Y-%m-%d %H:%M} UTC · {t.astimezone(BST):%Y-%m-%d %H:%M} BST (UTC+6)"
@@ -113,20 +124,28 @@ tab_q, tab_c, tab_i, tab_o = st.tabs(["📋 Priority queue", "🗂️ Cases", "�
 # ---------------- queue ----------------
 with tab_q:
     items = queue["items"]
-    rows = []
+    rows, full_rows = [], []
     for i in items:
+        flags = (["Needs review"] if i["review_required"] else []) + (["🟠 Degraded"] if i.get("degraded") else [])
         rows.append({"Rank": i["rank"], "DMA": i["dma_id"], "Area": i["dma_name"], "Priority": i["priority"],
                      "Confidence": f"{CONF_COLOR[i['confidence_label']]} {i['confidence_label']} ({i['confidence']:.2f})",
-                     "Review": "⚠️ human review" if i["review_required"] else "",
-                     "Data": "🟠 DEGRADED" if i.get("degraded") else "ok",
-                     "Pattern": i["headline"], "Next step": i["next_step"],
-                     "Crew suggestion": i.get("crew_note") or "",
-                     "Case": f"{i['case']['case_id']} ({i['case']['status']}, {i['case']['owner'] or 'unowned'})" if i.get("case") else "—"})
+                     "Flags": " · ".join(flags), "Next step": short_step(i, queue.get("mode"))})
+        full_rows.append({"Rank": i["rank"], "DMA": i["dma_id"], "Pattern": i["headline"],
+                          "Next step (full)": i["next_step"], "Crew suggestion": i.get("crew_note") or "",
+                          "Case": f"{i['case']['case_id']} ({i['case']['status']}, {i['case']['owner'] or 'unowned'})"
+                          if i.get("case") else "—"})
     st.caption(f"Data clock {queue['as_of']} · computed {queue['computed_at']} · mode {queue['mode']} · "
                "ranking = signal (temporal 0.45, hydraulic 0.30, reports 0.25, confidence-weighted) × impact multiplier")
     qdf = pd.DataFrame(rows)
-    st.dataframe(qdf.style.apply(lambda r: [REVIEW_TINT if r["Review"] else ""] * len(r), axis=1)
-                 if not qdf.empty else qdf, hide_index=True, width="stretch")
+    st.dataframe(qdf.style.apply(lambda r: [REVIEW_TINT if "Needs review" in r["Flags"] else ""] * len(r), axis=1)
+                 if not qdf.empty else qdf, hide_index=True, width="stretch",
+                 column_config={"Rank": st.column_config.NumberColumn(width="small"),
+                                "Priority": st.column_config.ProgressColumn("Priority", min_value=0, max_value=100,
+                                                                            format="%.1f"),
+                                "Flags": st.column_config.TextColumn(help="Needs review = a human must confirm before "
+                                                                     "any assignment; Degraded = stale/offline data")})
+    with st.expander("Full queue details (all columns)"):
+        st.dataframe(pd.DataFrame(full_rows), hide_index=True, width="stretch")
 
     c1, c2 = st.columns([1, 1])
     with c1:
