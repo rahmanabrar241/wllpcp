@@ -163,10 +163,12 @@ with tab_q:
         if sites:
             layers.append(pdk.Layer("ScatterplotLayer", pd.DataFrame(sites), get_position="[lon, lat]",
                                     get_radius=60, get_fill_color=[30, 90, 200, 220], pickable=True))
-        st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=pdk.ViewState(latitude=23.78, longitude=90.39,
-                                                                                zoom=11), map_style=None,
-                                 tooltip={"text": "{dma} {name} priority {priority}"}))
-        st.caption("Red/amber/green = priority. Blue dots = critical sites. Outlines = DMA polygons (2 of 8 provided).")
+        centre = (float(pts["lat"].mean()), float(pts["lon"].mean())) if not pts.empty else (23.78, 90.39)
+        st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=pdk.ViewState(latitude=centre[0],
+                                                                                longitude=centre[1], zoom=11),
+                                 map_style=None, tooltip={"text": "{dma} {name} priority {priority}"}), height=380)
+        st.caption("Circles: red = priority 40+, amber = 10-40, green = under 10; size grows with priority. "
+                   "Blue dots = critical sites. Outlines = DMA polygons (2 of 8 provided).")
     with c2:
         sel = st.selectbox("Inspect DMA", [f"#{i['rank']} {i['dma_id']} — {i['dma_name']}" for i in items])
         it = items[int(sel.split()[0][1:]) - 1]

@@ -132,6 +132,11 @@ def test_demo_script_walkthrough(api, monkeypatch):
     for heading in ("Evidence (inspectable)", "Alternatives considered", "Humans still decide"):
         assert any(heading in m for m in texts(at.markdown)), heading
 
+    # Map: centred on the DMAs, sensible zoom, legend caption
+    view = json.loads(at.get("deck_gl_json_chart")[0].proto.json)["initialViewState"]
+    assert 23.70 <= view["latitude"] <= 23.88 and 90.35 <= view["longitude"] <= 90.45 and view["zoom"] == 11
+    assert any("red = priority 40+" in c for c in texts(at.caption))
+
     # Reset -> Scenario C
     at = click(fresh("pre-reset C"), "↺ Reset baseline", "reset before C")
     at = click(fresh("pre-C"), "C: Stale pressure", "scenario C")
