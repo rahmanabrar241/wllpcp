@@ -1,0 +1,241 @@
+"""UI walkthrough of docs/DEMO_SCRIPT.md, driven headlessly with Streamlit AppTest (no browser).
+
+Starts its own API on port 8010 with a throwaway DB + log folder (never runtime/), stops it at the end.
+Hard limit: HARD_LIMIT_S for the whole walkthrough.   Run:  python -m pytest -q tests/test_ui_demo.py
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+import requests
+from streamlit.testing.v1 import AppTest
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = 8010
+API = f"http://127.0.0.1:{PORT}"
+HARD_LIMIT_S = 240
+_t0 = time.monotonic()
+
+
+def _port_in_use(port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+@pytest.fixture(scope="module")
+def api():
+    if _port_in_use(PORT):
+        pytest.fail(f"port {PORT} already in use - refusing to test against an unknown server")
+    tmp = tempfile.mkdtemp(prefix="water_ui_")
+    # minimal environment: only what Python/sockets need on Windows + our throwaway paths
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
+    env.update(DB_PATH=os.path.join(tmp, "ui.db"), LOG_DIR=os.path.join(tmp, "logs"))
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+                             "--port", str(PORT)], cwd=ROOT, env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                if requests.get(f"{API}/health", timeout=2).ok:
+                    break
+            except requests.RequestException:
+                pass
+            if proc.poll() is not None or time.monotonic() > deadline:
+                pytest.fail("test API did not start")
+            time.sleep(0.5)
+        yield API
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+# ---------- helpers ----------
+def _check_time():
+    assert time.monotonic() - _t0 < HARD_LIMIT_S, "UI walkthrough exceeded hard time limit"
+
+
+def ok(at, step):
+    _check_time()
+    assert not at.exception, f"{step}: UI exception {[e.value for e in at.exception]}"
+    return at
+
+
+def fresh(step):
+    at = AppTest.from_file(str(ROOT / "ui" / "app.py"), default_timeout=60)
+    return ok(at.run(), step)
+
+
+def widget(items, label):
+    for w in items:
+        if w.label == label:
+            return w
+    raise AssertionError(f"widget {label!r} not found in {[w.label for w in items]}")
+
+
+def click(at, label, step):
+    return ok(widget(at.button, label).click().run(), step)
+
+
+def texts(elems):
+    return [e.value for e in elems]
+
+
+def pick(at, label, contains):
+    sb = widget(at.selectbox, label)
+    opt = next(o for o in sb.options if contains in o)
+    return sb.select(opt)
+
+
+def queue_row(at, dma):
+    df = at.dataframe[0].value
+    return df[df["DMA"] == dma].iloc[0]
+
+
+# ---------- walkthrough ----------
+def test_demo_script_walkthrough(api, monkeypatch):
+    monkeypatch.setenv("API_URL", API)  # ui/app.py reads this at script start
+
+    # Baseline + Bangla
+    at = fresh("baseline")
+    at = click(at, "↺ Reset baseline", "reset")
+    assert any("Baseline reloaded" in s for s in texts(at.success)), texts(at.error)
+    at = fresh("after reset")
+    at = ok(widget(at.radio, "Alert language").set_value("বাংলা").run(), "bangla")
+
+    # Scenario B
+    at = click(fresh("pre-B"), "B: Report flood", "scenario B")
+    assert any("Scenario B" in s for s in texts(at.success)), texts(at.error)
+    at = fresh("after B")
+    row = queue_row(at, "DMA-DHN-003")
+    assert row["Review"] == "⚠️ human review"
+    at = ok(pick(at, "Inspect DMA", "DMA-DHN-003").run(), "inspect DHN-003")
+    assert any("Verification-first" in m for m in texts(at.markdown))
+    assert any("Signals disagree" in e for e in texts(at.error))
+
+    # Reset -> Scenario C
+    at = click(fresh("pre-reset C"), "↺ Reset baseline", "reset before C")
+    at = click(fresh("pre-C"), "C: Stale pressure", "scenario C")
+    at = fresh("after C")
+    assert any("DEGRADED" in w for w in texts(at.warning))
+    assert queue_row(at, "DMA-GUL-014")["Data"] == "🟠 DEGRADED"
+    assert queue_row(at, "DMA-DHN-003")["Data"] == "ok"
+    assert any("stale" in c for c in texts(at.sidebar.caption))
+
+    # Case flow on GUL-014 (review_required under C)
+    cid = next(c["case_id"] for c in requests.get(f"{API}/cases", timeout=10).json()
+               if c["dma_id"] == "DMA-GUL-014" and c["status"] not in ("resolved", "closed"))
+
+    def apply(to, ack, step, owner="crew_lead_night", crew="CREW-N1"):
+        a = fresh(step)
+        pick(a, "Case", cid)
+        a = ok(a.run(), step + " select case")
+        pick(a, "Move to", to)
+        widget(a.text_input, "Owner (role or person)").input(owner)
+        if crew:
+            pick(a, "Crew (optional)", crew)
+        cb = widget(a.checkbox, "I reviewed the evidence and caveats (human review)")
+        cb.check() if ack else cb.uncheck()
+        return ok(widget(a.button, "Apply").click().run(), step)
+
+    before = requests.get(f"{API}/cases/{cid}", timeout=10).json()
+    at = apply("assigned", False, "assign without review ack")
+    assert any("409" in e and "review_required" in e for e in texts(at.error)), texts(at.error)
+    after = requests.get(f"{API}/cases/{cid}", timeout=10).json()
+    assert len(after["audit"]) == len(before["audit"]) and after["status"] == before["status"]
+    at = apply("assigned", True, "assign with review ack")
+    assert any("-> assigned" in s for s in texts(at.success)), texts(at.error)
+    at = apply("acknowledged", False, "acknowledge", crew=None)
+    at = apply("in_progress", False, "in_progress", crew=None)
+    case = requests.get(f"{API}/cases/{cid}", timeout=10).json()
+    assert case["status"] == "in_progress" and case["owner"] == "crew_lead_night"
+    assert case["assigned_crew"] == "CREW-N1"
+    assert {"assigned", "acknowledged", "in_progress"} <= {a["to_status"] for a in case["audit"]}
+
+    # Resilience: reports off/on, fusion off/on
+    at = click(fresh("pre reports off"), "Disable reports", "disable reports")
+    at = fresh("reports off")
+    assert any("Role gap" in w for w in texts(at.warning))
+    assert (at.dataframe[0].value["Review"] == "⚠️ human review").all()
+    at = click(at, "Enable reports", "enable reports")
+    at = click(fresh("pre fusion off"), "Disable fusion", "disable fusion")
+    at = fresh("fusion off")
+    assert any("FALLBACK RANKER ACTIVE" in e for e in texts(at.error))
+    at = click(at, "Enable fusion", "enable fusion")
+    assert not any("FALLBACK RANKER ACTIVE" in e for e in texts(fresh("fusion on").error))
+
+    # Invalid ingest upload
+    at = fresh("pre upload")
+    pick(at, "Upload CSV as", "dma_metrics")
+    csv = (ROOT / "Data_Pack" / "samples" / "invalid_ingest.csv").read_bytes()
+    at.file_uploader[0].upload("invalid_ingest.csv", csv, "text/csv")
+    at = ok(at.run(), "upload")
+    at = click(at, "Ingest file", "ingest invalid file")
+    assert any("accepted 0 · rejected 6" in s for s in texts(at.success)), texts(at.error)
+    assert sum(e.startswith("row ") for e in texts(at.error)) == 6
+
+
+def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
+    monkeypatch.setenv("API_URL", API)
+    at = fresh("header")
+    t = datetime.fromisoformat(requests.get(f"{API}/health", timeout=10).json()["as_of"].replace("Z", "+00:00"))
+    want = f"{t:%Y-%m-%d %H:%M} UTC · {t + timedelta(hours=6):%Y-%m-%d %H:%M} BST (UTC+6)"
+    assert any(want in m for m in texts(at.markdown)), f"header missing {want!r}"
+    assert any("wall-clock" in c for c in texts(at.caption)), "audit wall-clock note missing"
+
+
+def test_review_rows_tinted_and_contribution_chart(api, monkeypatch):
+    monkeypatch.setenv("API_URL", API)
+    at = click(fresh("start"), "↺ Reset baseline", "reset")
+    at = click(at, "B: Report flood", "scenario B")
+    df = at.dataframe[0]
+    review_rows = {i for i, v in enumerate(df.value["Review"]) if v}
+    css_blocks = df.proto.arrow_data.styler.styles.split("}")
+    tinted = {int(n) for b in css_blocks if "250, 178, 25" in b for n in re.findall(r"_row(\d+)_", b)}
+    assert review_rows and tinted == review_rows, (review_rows, tinted)
+
+    at = ok(pick(at, "Inspect DMA", "DMA-DHN-003").run(), "inspect DHN-003")
+    specs = [json.loads(n.proto.spec) for n in at.get("vega_lite_chart")]
+    bar = next(s for s in specs if "Priority points by role" in json.dumps(s.get("title", "")))
+    assert "DMA-DHN-003" in json.dumps(bar["title"]) and bar["mark"]["color"] == "#2a78d6"
+    # caption claim: bars add up to the priority (no R8 here)
+    item = next(i for i in requests.get(f"{API}/queue?full=true", timeout=30).json()["items"]
+                if i["dma_id"] == "DMA-DHN-003")
+    pts = sum(v["contribution"] for k, v in item["factors"].items() if k != "impact")
+    assert "R8_recently_repaired" not in item["policy_trace"] and abs(pts - item["priority"]) <= 0.2
+
+
+def test_ui_shows_fresh_data_right_after_actions(api, monkeypatch):
+    """One continuous session, like a real operator (tab switches do not rerun Streamlit): the run right after
+    a scenario click / case transition must already show the new state, not the pre-click data."""
+    monkeypatch.setenv("API_URL", API)
+    at = click(fresh("start"), "↺ Reset baseline", "reset")
+    at = click(at, "B: Report flood", "scenario B (same session)")
+    api_q = {i["dma_id"]: i for i in requests.get(f"{API}/queue", timeout=30).json()["items"]}
+    assert queue_row(at, "DMA-DHN-003")["Priority"] == api_q["DMA-DHN-003"]["priority"], \
+        "queue tab still shows pre-scenario data after clicking B"
+
+    cid = next(c["case_id"] for c in requests.get(f"{API}/cases", timeout=10).json()
+               if c["dma_id"] == "DMA-GUL-014" and c["status"] not in ("resolved", "closed"))
+    pick(at, "Case", cid)
+    at = ok(at.run(), "select case")
+    pick(at, "Move to", "assigned")
+    widget(at.text_input, "Owner (role or person)").input("crew_lead_night")
+    widget(at.checkbox, "I reviewed the evidence and caveats (human review)").check()
+    at = ok(widget(at.button, "Apply").click().run(), "assign (same session)")
+    assert any("status **assigned**" in m for m in texts(at.markdown)), "case status line not refreshed"
+    assert "acknowledged" in widget(at.selectbox, "Move to").options, "next transitions not refreshed"
+    assert any("-> assigned" in s for s in texts(at.success)), "confirmation message lost"

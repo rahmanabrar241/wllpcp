@@ -1,7 +1,9 @@
 """Operator UI (Streamlit). Talks only to the API. If the API is down it shows the last good queue read-only."""
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
+import altair as alt
 import pandas as pd
 import pydeck as pdk
 import requests
@@ -21,7 +23,27 @@ def api(method, path, **kw):
         return None, f"API unreachable: {e.__class__.__name__}"
 
 
+def act(method, path, done, **kw):
+    """Operator action that changes data. On success, keep the outcome messages and rerun the script so the queue,
+    cases and audit on every tab are fetched AFTER the change (Streamlit draws top-down; switching tabs does not
+    rerun). On error, show it in place and do not rerun."""
+    res, err = api(method, path, **kw)
+    if err:
+        st.error(err)
+        return
+    st.session_state["flash"] = done(res)
+    st.rerun()
+
+
 CONF_COLOR = {"high": "🟢", "medium": "🟡", "low": "🔴"}
+BST = timezone(timedelta(hours=6), "BST")  # Bangladesh Standard Time, no daylight saving
+BAR_COLOR = "#2a78d6"  # single-series blue; >= 3:1 on Streamlit light (#ffffff) and dark (#0e1117) backgrounds
+REVIEW_TINT = "background-color: rgba(250, 178, 25, 0.18)"  # pale warning amber; rows also carry the ⚠️ label
+
+
+def clock_text(iso_utc):
+    t = datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
+    return f"{t:%Y-%m-%d %H:%M} UTC · {t.astimezone(BST):%Y-%m-%d %H:%M} BST (UTC+6)"
 
 # ---------------- sidebar ----------------
 st.sidebar.title("💧 NRW Command")
@@ -53,6 +75,14 @@ if qerr:
 else:
     st.session_state["last_queue"] = queue
 
+# header: data clock
+clock_iso = (health or {}).get("as_of") or queue.get("as_of")
+if clock_iso:
+    st.markdown(f"#### 🕒 Data clock: {clock_text(clock_iso)}" + ("  (last known)" if herr else ""))
+st.caption("Data clock = time of the latest ingested reading; ranking, ages and 'last live' times are relative to it. "
+           "Audit times for human actions (open case, assign, acknowledge, ...) are wall-clock UTC - when the operator "
+           "clicked - so they are later than the data clock. Rows imported from work orders keep the work order's time.")
+
 # banners
 if queue.get("mode") == "fallback":
     st.error("FALLBACK RANKER ACTIVE — intelligence/fusion unavailable. All items need manual review.")
@@ -64,6 +94,8 @@ if queue.get("global_ingest_status") != "ok":
 bad_roles = {k: v for k, v in queue.get("role_status", {}).items() if v != "ok"}
 if bad_roles:
     st.warning("Role gap: " + "; ".join(f"**{k}** {v}" for k, v in bad_roles.items()))
+for level, msg in st.session_state.pop("flash", []):  # outcome of the action that triggered this rerun
+    getattr(st, level)(msg)
 
 tab_q, tab_c, tab_i, tab_o = st.tabs(["📋 Priority queue", "🗂️ Cases", "📥 Ingest & scenarios", "🩺 Ops & resilience"])
 
@@ -81,7 +113,9 @@ with tab_q:
                      "Case": f"{i['case']['case_id']} ({i['case']['status']}, {i['case']['owner'] or 'unowned'})" if i.get("case") else "—"})
     st.caption(f"Data clock {queue['as_of']} · computed {queue['computed_at']} · mode {queue['mode']} · "
                "ranking = signal (temporal 0.45, hydraulic 0.30, reports 0.25, confidence-weighted) × impact multiplier")
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    qdf = pd.DataFrame(rows)
+    st.dataframe(qdf.style.apply(lambda r: [REVIEW_TINT if r["Review"] else ""] * len(r), axis=1)
+                 if not qdf.empty else qdf, hide_index=True, width="stretch")
 
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -125,6 +159,13 @@ with tab_q:
     if it.get("factors") and "temporal" in it["factors"]:
         st.markdown("#### Ranking factors")
         f = it["factors"]
+        contrib = pd.DataFrame([{"role": k, "points": v["contribution"]} for k, v in f.items() if k != "impact"])
+        st.altair_chart(alt.Chart(contrib, title=f"Priority points by role — {it['dma_id']}").mark_bar(
+            color=BAR_COLOR, cornerRadiusEnd=4, size=18).encode(
+            x=alt.X("points:Q", title="priority points"), y=alt.Y("role:N", sort=None, title=None),
+            tooltip=["role", "points"]), width="stretch", height=150)
+        st.caption("Bars add up to the priority (± rounding) unless rule R8 (recently repaired) halved it. "
+                   "A disabled role adds 0.")
         fac = pd.DataFrame([{"role": k, "score": v["score"], "confidence": v["confidence"], "weight": v["weight"],
                              "contribution": v["contribution"], "available": v["available"]}
                             for k, v in f.items() if k != "impact"])
@@ -164,8 +205,8 @@ with tab_q:
     if it.get("case"):
         st.info(f"Open case {it['case']['case_id']} — status {it['case']['status']}, owner {it['case']['owner']}")
     if st.button(f"Open new case for {it['dma_id']}", disabled=(role == "Crew / leak detection lead")):
-        res, err = api("POST", "/cases", json={"dma_id": it["dma_id"], "actor": actor})
-        st.error(err) if err else st.success(f"Created {res['case_id']}")
+        act("POST", "/cases", lambda r: [("success", f"Created {r['case_id']}")],
+            json={"dma_id": it["dma_id"], "actor": actor})
 
 # ---------------- cases ----------------
 with tab_c:
@@ -193,12 +234,13 @@ with tab_c:
                 note = st.text_area("Note")
                 ack = st.checkbox("I reviewed the evidence and caveats (human review)")
                 if st.form_submit_button("Apply"):
-                    res, err = api("POST", f"/cases/{cid}/transition",
-                                   json={"to_status": to, "actor": actor, "owner": owner or None,
-                                         "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
-                                         "review_ack": ack})
-                    st.error(err) if err else st.success(f"{cid} -> {res['status']}")
+                    act("POST", f"/cases/{cid}/transition", lambda r: [("success", f"{cid} -> {r['status']}")],
+                        json={"to_status": to, "actor": actor, "owner": owner or None,
+                              "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
+                              "review_ack": ack})
             st.markdown("#### Audit trail")
+            st.caption("ts is UTC. Human actions: wall-clock time of the click. Work-order rows: the work order's "
+                       "own (data) time.")
             st.dataframe(pd.DataFrame(case["audit"])[["ts", "action", "actor", "from_status", "to_status", "details"]],
                          hide_index=True, width="stretch")
         st.link_button("Export full audit (CSV)", f"{os.getenv('PUBLIC_API_URL', API)}/audit/export.csv")
@@ -210,27 +252,21 @@ with tab_i:
     labels = {"A": "Billing spike", "B": "Report flood", "C": "Stale pressure", "D": "Heat + leak", "E": "WO closure"}
     for c, (k, v) in zip(cols, labels.items()):
         if c.button(f"{k}: {v}"):
-            res, err = api("POST", f"/scenario/{k}")
-            st.error(err) if err else st.success(f"Scenario {k}: " + json.dumps(
-                [(r['kind'], r['accepted'], r['rejected']) for r in res['results']]) + f" · rank changes {res['rank_changes']}")
+            act("POST", f"/scenario/{k}", lambda res, k=k: [("success", f"Scenario {k}: " + json.dumps(
+                [(r['kind'], r['accepted'], r['rejected']) for r in res['results']])
+                + f" · rank changes {res['rank_changes']}")])
     if cols[5].button("↺ Reset baseline"):
-        res, err = api("POST", "/admin/reset")
-        st.error(err) if err else st.success("Baseline reloaded (samples + generated history)")
+        act("POST", "/admin/reset", lambda r: [("success", "Baseline reloaded (samples + generated history)")])
     st.divider()
     kind = st.selectbox("Upload CSV as", ["dma_metrics", "citizen_reports", "work_orders", "pressure_events"])
     up = st.file_uploader("CSV file (e.g. samples/invalid_ingest.csv)", type=["csv"])
     if up is not None and st.button("Ingest file"):
-        res, err = api("POST", f"/ingest/{kind}?source={up.name}", data=up.getvalue(),
-                       headers={"content-type": "text/csv"})
-        if err:
-            st.error(err)
-        else:
-            st.success(f"accepted {res['accepted']} · rejected {res['rejected']}")
-            for r in res.get("rejections", []):
-                st.error(f"row {r['row_num']}: {'; '.join(r['errors'])}")
+        act("POST", f"/ingest/{kind}?source={up.name}",
+            lambda res: [("success", f"accepted {res['accepted']} · rejected {res['rejected']}")]
+            + [("error", f"row {r['row_num']}: {'; '.join(r['errors'])}") for r in res.get("rejections", [])],
+            data=up.getvalue(), headers={"content-type": "text/csv"})
     if st.button("Apply holdout_injection.csv (self-test)"):
-        res, err = api("POST", "/admin/holdout")
-        st.error(err) if err else st.success(f"holdout accepted {res['accepted']}")
+        act("POST", "/admin/holdout", lambda r: [("success", f"holdout accepted {r['accepted']}")])
     rej, _ = api("GET", "/rejections")
     st.markdown("#### Rejection log")
     if rej:
