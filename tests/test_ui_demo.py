@@ -126,6 +126,11 @@ def test_demo_script_walkthrough(api, monkeypatch):
     at = ok(pick(at, "Inspect DMA", "DMA-DHN-003").run(), "inspect DHN-003")
     assert any("Verification-first" in m for m in texts(at.markdown))
     assert any("Signals disagree" in e for e in texts(at.error))
+    assert any("PRIORITY CASE: DMA-DHN-003 | Rank #" in s for s in texts(at.subheader))  # detail card
+    card = next(m for m in texts(at.markdown) if "**Impact:**" in m)
+    assert "**Evidence:**" in card and "**Caveat" in card and "**Next safe step:**" in card
+    for heading in ("Evidence (inspectable)", "Alternatives considered", "Humans still decide"):
+        assert any(heading in m for m in texts(at.markdown)), heading
 
     # Reset -> Scenario C
     at = click(fresh("pre-reset C"), "↺ Reset baseline", "reset before C")

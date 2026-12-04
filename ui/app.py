@@ -170,21 +170,30 @@ with tab_q:
     with c2:
         sel = st.selectbox("Inspect DMA", [f"#{i['rank']} {i['dma_id']} — {i['dma_name']}" for i in items])
         it = items[int(sel.split()[0][1:]) - 1]
-        st.subheader(f"PRIORITY CASE: {it['dma_id']} | Rank #{it['rank']}")
-        st.markdown(f"**Pattern:** {it['headline']}  \n**Confidence:** {CONF_COLOR[it['confidence_label']]} "
-                    f"{it['confidence_label']} ({it['confidence']:.2f})"
-                    + ("  \n**⚠️ Human review required — no auto-dispatch**" if it["review_required"] else ""))
-        st.markdown(f"**Next safe step:** {it['next_step']}")
-        if it.get("crew_note"):
-            st.markdown(f"**Crew (suggestion only):** {it['crew_note']}")
-        if lang == "বাংলা" and it.get("bangla_alert"):
-            st.info(it["bangla_alert"])
-        for cv in it["caveats"]:
-            st.warning(cv)
-        for cf in it.get("conflicts", []):
-            st.error("Signals disagree: " + cf)
-        for n in it.get("narrative", []):
-            st.markdown(f"• {n}")
+        imp = (it.get("role_details") or {}).get("impact") or {}
+        band = imp.get("nrw_band_kl_day") or [0, 0]
+        impact_txt = "; ".join(
+            [f"{s['site_type']} '{s['name']}' {s['distance_m']} m" for s in (imp.get("critical_sites") or [])[:2]]
+            + ([f"population ~{imp['population']:,}"] if imp.get("population") else [])
+            + ([f"est. loss {band[0]}-{band[1]} kL/day"] if sum(band) else [])) or "—"
+        with st.container(border=True):
+            st.subheader(f"PRIORITY CASE: {it['dma_id']} | Rank #{it['rank']}")
+            st.markdown(
+                f"**Pattern:** {it['headline']}  \n"
+                f"**Confidence:** {CONF_COLOR[it['confidence_label']]} {it['confidence_label']} "
+                f"({it['confidence']:.2f})"
+                + (" · **Human review required, no auto-dispatch**" if it["review_required"] else "") + "  \n"
+                f"**Evidence:** {'; '.join(e['text'] for e in it['evidence'][:2]) or '—'}  \n"
+                f"**Impact:** {impact_txt}  \n"
+                f"**Next safe step:** {it['next_step']}"
+                + (f"  \n**Crew (suggestion only):** {it['crew_note']}" if it.get("crew_note") else "") + "  \n"
+                f"**Caveat{'s' if len(it['caveats']) > 1 else ''}:** {' / '.join(it['caveats']) or 'none'}")
+            if it.get("narrative"):
+                st.caption(" ".join(it["narrative"]))
+            for cf in it.get("conflicts", []):
+                st.error("Signals disagree: " + cf)
+            if lang == "বাংলা" and it.get("bangla_alert"):
+                st.info(it["bangla_alert"])
 
     if it.get("factors") and "temporal" in it["factors"]:
         st.markdown("#### Ranking factors")
@@ -202,18 +211,13 @@ with tab_q:
         st.dataframe(fac, hide_index=True)
         st.caption(f"Impact multiplier {f['impact']['multiplier']} (impact score {f['impact']['score']}). "
                    f"Policy rules fired: {', '.join(it['policy_trace']) or 'none'} · {it['policy_version']}")
-    e1, e2 = st.columns(2)
-    with e1:
-        st.markdown("#### Evidence (inspectable)")
-        for e in it["evidence"]:
-            st.markdown(f"- `{e['role']}` {e['text']}")
-    with e2:
-        st.markdown("#### Alternatives considered")
-        for a in it.get("alternatives", []) or ["—"]:
-            st.markdown(f"- {a}")
-        st.markdown("#### Humans still decide")
-        for h in it.get("human_decides", []):
-            st.markdown(f"- {h}")
+    e1, e2, e3 = st.columns(3)
+    with e1.container(border=True):
+        st.markdown("##### Evidence (inspectable)\n" + "\n".join(f"- `{e['role']}` {e['text']}" for e in it["evidence"]))
+    with e2.container(border=True):
+        st.markdown("##### Alternatives considered\n" + "\n".join(f"- {a}" for a in it.get("alternatives") or ["—"]))
+    with e3.container(border=True):
+        st.markdown("##### Humans still decide\n" + "\n".join(f"- {h}" for h in it.get("human_decides") or ["—"]))
 
     detail, _ = api("GET", f"/dma/{it['dma_id']}")
     if detail:
