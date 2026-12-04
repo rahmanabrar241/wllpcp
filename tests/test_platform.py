@@ -62,6 +62,17 @@ def test_tie_break_b_then_c_on_one_baseline():
     assert mdp["degraded"] and mdp["confidence"] <= 0.35 and mdp["review_required"]
 
 
+def test_r10_verify_first_after_clock_advance_needs_review():
+    """R10: reset -> B -> A moves the data clock on and B's reports decay below R2, but the next step is still
+    verify_reports, so the item must stay review_required with confidence <= 0.60."""
+    ingest.replay_scenario("B")
+    ingest.replay_scenario("A")
+    d = queue()["DMA-DHN-003"]
+    assert d["next_step_code"] == "verify_reports"
+    assert d["review_required"] and d["confidence"] <= 0.60
+    assert "R10_verify_first_cap" in d["policy_trace"]
+
+
 def test_scenario_a_billing_artifact():
     ingest.replay_scenario("A")
     assert queue()["DMA-JTR-002"]["next_step_code"] == "billing_review"

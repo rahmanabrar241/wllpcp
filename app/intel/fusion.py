@@ -13,7 +13,9 @@ Rules:
   R6 role unavailable       -> fuse remaining roles, surface the gap, confidence x0.8, review_required
   R7 multi-cause            -> night-flow uplift + demand surge narrative
   R8 recently repaired      -> WO closed (leak_repaired) < 72 h and metrics normal -> monitor, priority x0.5
-  R9 low confidence         -> confidence < 0.5 -> review_required (no auto-dispatch exists at all)"""
+  R9 low confidence         -> confidence < 0.5 -> review_required (no auto-dispatch exists at all)
+  R10 verification-first    -> next step verify_reports -> review_required, confidence cap 0.60
+                               (trace entry only when it changes review or confidence)"""
 from .. import db
 from ..config import POLICY_VERSION, ROLE_WEIGHTS
 from ..ingest import parse_ts
@@ -153,6 +155,12 @@ def fuse(dma, roles, as_of):
         step = "verify_reports"
     else:
         step = "monitor"
+
+    # R10 verification-first: a reports-led next step always needs human review, confidence capped
+    if step == "verify_reports" and (not review or conf > 0.60):
+        trace.append("R10_verify_first_cap")
+        review = True
+        conf = min(conf, 0.60)
     conf = max(0.05, min(conf, 0.95))
     if conf < 0.5:
         if step != "monitor" or priority >= 10:
