@@ -46,6 +46,19 @@ STEP_CREW = {"acoustic_verify": "acoustic_survey", "pressure_check": "pressure_s
              "billing_review": "meter_audit", "verify_reports": "acoustic_survey"}
 
 
+def crew_violations(crew, needed_type, as_of, active_load):
+    """Report crew constraints that an operator can override."""
+    violations = []
+    if needed_type is not None and crew["crew_type"] != needed_type:
+        violations.append(f"wrong crew type: needs {needed_type}, got {crew['crew_type']}")
+    if not parse_ts(crew["shift_start"]) <= as_of <= parse_ts(crew["shift_end"]):
+        violations.append(f"off shift: {crew['shift_start']} to {crew['shift_end']}")
+    capacity = crew["max_jobs_per_shift"] or 1
+    if active_load >= capacity:
+        violations.append(f"crew capacity reached: {active_load}/{capacity} active jobs")
+    return violations
+
+
 def plan_crews(items, as_of):
     """items are ranked queue items with 'next_step_code'. Mutates items with crew suggestion."""
     crews = db.q("SELECT * FROM crews")
@@ -61,9 +74,8 @@ def plan_crews(items, as_of):
         if not need:
             it["crew_note"] = "No field crew needed"
             continue
-        on_shift = [c for c in crews if c["crew_type"] == need and c["status"] == "available"
-                    and parse_ts(c["shift_start"]) <= as_of <= parse_ts(c["shift_end"])
-                    and load[c["crew_id"]] < (c["max_jobs_per_shift"] or 1)]
+        on_shift = [c for c in crews if c["status"] == "available"
+                    and not crew_violations(c, need, as_of, load[c["crew_id"]])]
         if on_shift:
             zone = it["dma_id"].split("-")[1]
             on_shift.sort(key=lambda c: (c["base_zone_code"] != zone, load[c["crew_id"]]))

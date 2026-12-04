@@ -237,6 +237,7 @@ class CaseTransition(BaseModel):
     crew_id: str | None = Field(default=None, max_length=40)
     note: str | None = Field(default=None, max_length=1000)
     review_ack: bool = False
+    override_reason: str | None = Field(default=None, max_length=300)
 
 
 @app.get("/cases")
@@ -257,14 +258,17 @@ def create_case(body: CaseCreate):
     item = next((i for i in service.get_queue()["items"] if i["dma_id"] == body.dma_id), None)
     if item is None:
         raise HTTPException(404, "unknown DMA")
-    return cases.create_case(body.dma_id, body.actor, item, body.title)
+    try:
+        return cases.create_case(body.dma_id, body.actor, item, body.title)
+    except cases.CaseError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @app.post("/cases/{case_id}/transition", dependencies=[Depends(require_writable_db)])
 def case_transition(case_id: str, body: CaseTransition):
     try:
         return cases.transition(case_id, body.to_status, body.actor, body.owner, body.crew_id, body.note,
-                                body.review_ack)
+                                body.review_ack, override_reason=body.override_reason)
     except cases.CaseError as e:
         raise HTTPException(409, str(e))
 
