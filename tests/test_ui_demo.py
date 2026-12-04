@@ -202,6 +202,22 @@ def test_demo_script_walkthrough(api, monkeypatch):
     assert sum(e.startswith("row ") for e in texts(at.error)) == 6
 
 
+ALLOWED_SYMBOLS = set("🟢🟡🔴🟠⚪↺→—·±")  # status dots + plain typographic symbols
+
+
+def emoji_outside_ops(source):
+    """Emoji/pictographs used in ui/app.py before the Ops tab section (owned by teammate B)."""
+    body = source.split("\nwith tab_o:")[0]
+    found = re.findall(r"[←-⯿\U0001F000-\U0001FAFF️]", body)
+    return sorted({c for c in found if c not in ALLOWED_SYMBOLS and c != "️"})
+
+
+def test_no_emojis_except_status_dots():
+    src = (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
+    # the Ops tab label keeps its emoji until teammate B's Ops branch is merged
+    assert emoji_outside_ops(src.replace("🩺 Ops & resilience", "Ops & resilience")) == []
+
+
 def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
     monkeypatch.setenv("API_URL", API)
     at = fresh("header")

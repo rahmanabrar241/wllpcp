@@ -38,7 +38,7 @@ def act(method, path, done, **kw):
 CONF_COLOR = {"high": "🟢", "medium": "🟡", "low": "🔴"}
 BST = timezone(timedelta(hours=6), "BST")  # Bangladesh Standard Time, no daylight saving
 BAR_COLOR = "#2a78d6"  # single-series blue; >= 3:1 on Streamlit light (#ffffff) and dark (#0e1117) backgrounds
-REVIEW_TINT = "background-color: rgba(250, 178, 25, 0.18)"  # pale warning amber; rows also carry the ⚠️ label
+REVIEW_TINT = "background-color: rgba(250, 178, 25, 0.18)"  # pale warning amber; rows also say "Needs review"
 
 
 STEP_SHORT = {"acoustic_verify": "Acoustic verify", "verify_reports": "Verify reports",
@@ -57,7 +57,7 @@ def clock_text(iso_utc):
     return f"{t:%Y-%m-%d %H:%M} UTC · {t.astimezone(BST):%Y-%m-%d %H:%M} BST (UTC+6)"
 
 # ---------------- sidebar ----------------
-st.sidebar.title("💧 NRW Command")
+st.sidebar.title("NRW Command")
 role = st.sidebar.selectbox("You are", ["Control room coordinator", "Crew / leak detection lead", "NRW analyst"])
 actor = st.sidebar.text_input("Your name (audit trail)", value={"Control room coordinator": "coordinator.demo",
                                                                "Crew / leak detection lead": "crewlead.demo",
@@ -79,9 +79,9 @@ queue, qerr = api("GET", "/queue?full=true")
 if qerr:
     if "last_queue" in st.session_state:
         queue = st.session_state["last_queue"]
-        st.error(f"⚠️ {qerr} — showing LAST KNOWN queue (read-only). Do not dispatch from this view.")
+        st.error(f"{qerr} — showing LAST KNOWN queue (read-only). Do not dispatch from this view.")
     else:
-        st.error(f"⚠️ {qerr}")
+        st.error(qerr)
         st.stop()
 else:
     st.session_state["last_queue"] = queue
@@ -119,7 +119,7 @@ if bad_roles:
 for level, msg in st.session_state.pop("flash", []):  # outcome of the action that triggered this rerun
     getattr(st, level)(msg)
 
-tab_q, tab_c, tab_i, tab_o = st.tabs(["📋 Priority queue", "🗂️ Cases", "📥 Ingest & scenarios", "🩺 Ops & resilience"])
+tab_q, tab_c, tab_i, tab_o = st.tabs(["Priority queue", "Cases", "Ingest & scenarios", "🩺 Ops & resilience"])
 
 # ---------------- queue ----------------
 with tab_q:
@@ -198,21 +198,25 @@ with tab_q:
                 st.info(it["bangla_alert"])
 
     if it.get("factors") and "temporal" in it["factors"]:
-        st.markdown("#### Ranking factors")
-        f = it["factors"]
-        contrib = pd.DataFrame([{"role": k, "points": v["contribution"]} for k, v in f.items() if k != "impact"])
-        st.altair_chart(alt.Chart(contrib, title=f"Priority points by role — {it['dma_id']}").mark_bar(
-            color=BAR_COLOR, cornerRadiusEnd=4, size=18).encode(
-            x=alt.X("points:Q", title="priority points"), y=alt.Y("role:N", sort=None, title=None),
-            tooltip=["role", "points"]), width="stretch", height=150)
-        st.caption("Bars add up to the priority (± rounding) unless rule R8 (recently repaired) halved it. "
-                   "A disabled role adds 0.")
-        fac = pd.DataFrame([{"role": k, "score": v["score"], "confidence": v["confidence"], "weight": v["weight"],
-                             "contribution": v["contribution"], "available": v["available"]}
-                            for k, v in f.items() if k != "impact"])
-        st.dataframe(fac, hide_index=True)
-        st.caption(f"Impact multiplier {f['impact']['multiplier']} (impact score {f['impact']['score']}). "
-                   f"Policy rules fired: {', '.join(it['policy_trace']) or 'none'} · {it['policy_version']}")
+        with st.container(border=True):
+            st.markdown("##### Ranking factors")
+            f = it["factors"]
+            contrib = pd.DataFrame([{"role": k, "points": v["contribution"]} for k, v in f.items() if k != "impact"])
+            fc1, fc2 = st.columns([1, 1])
+            with fc1:
+                st.altair_chart(alt.Chart(contrib, title=f"Priority points by role — {it['dma_id']}").mark_bar(
+                    color=BAR_COLOR, cornerRadiusEnd=4, size=18).encode(
+                    x=alt.X("points:Q", title="priority points"), y=alt.Y("role:N", sort=None, title=None),
+                    tooltip=["role", "points"]), width="stretch", height=150)
+                st.caption("Bars add up to the priority (± rounding) unless rule R8 (recently repaired) halved it. "
+                           "A disabled role adds 0.")
+            with fc2:
+                fac = pd.DataFrame([{"role": k, "score": v["score"], "confidence": v["confidence"],
+                                     "weight": v["weight"], "contribution": v["contribution"],
+                                     "available": v["available"]} for k, v in f.items() if k != "impact"])
+                st.dataframe(fac, hide_index=True, width="stretch")
+                st.caption(f"Impact multiplier {f['impact']['multiplier']} (impact score {f['impact']['score']}). "
+                           f"Policy rules fired: {', '.join(it['policy_trace']) or 'none'} · {it['policy_version']}")
     e1, e2, e3 = st.columns(3)
     with e1.container(border=True):
         st.markdown("##### Evidence (inspectable)\n" + "\n".join(f"- `{e['role']}` {e['text']}" for e in it["evidence"]))
@@ -228,16 +232,20 @@ with tab_q:
             m["ts"] = pd.to_datetime(m["ts"])
             m["generated"] = m["source"].str.startswith("generated")
             m["apparent_loss_kl"] = m["inflow_kl"] - m["metered_consumption_kl"]
-            st.markdown("#### Night flow & apparent loss (generated history labelled)")
-            st.line_chart(m.set_index("ts")[["night_flow_kl_h"]])
-            st.line_chart(m.set_index("ts")[["apparent_loss_kl"]])
-            st.caption(f"{int(m['generated'].sum())} generated rows (source=generated:history-v1), "
-                       f"{int((~m['generated']).sum())} real/scenario rows.")
+            with st.container(border=True):
+                st.markdown("##### Night flow & apparent loss (generated history labelled)")
+                t1, t2 = st.columns(2)
+                t1.line_chart(m.set_index("ts")[["night_flow_kl_h"]], height=220)
+                t2.line_chart(m.set_index("ts")[["apparent_loss_kl"]], height=220)
+                st.caption(f"{int(m['generated'].sum())} generated rows (source=generated:history-v1), "
+                           f"{int((~m['generated']).sum())} real/scenario rows.")
         if detail["reports"]:
-            st.markdown("#### Citizen reports (de-duplicated clusters)")
-            st.dataframe(pd.DataFrame(detail["reports"])[["report_id", "ts", "channel", "text", "language",
-                                                          "detected_language", "resolve_method", "complaint_type",
-                                                          "cluster_id", "needs_review"]], hide_index=True)
+            with st.container(border=True):
+                st.markdown("##### Citizen reports (de-duplicated clusters)")
+                st.dataframe(pd.DataFrame(detail["reports"])[["report_id", "ts", "channel", "text", "language",
+                                                              "detected_language", "resolve_method", "complaint_type",
+                                                              "cluster_id", "needs_review"]],
+                             hide_index=True, width="stretch")
     if it.get("case"):
         st.info(f"Open case {it['case']['case_id']} — status {it['case']['status']}, owner {it['case']['owner']}")
     if st.button(f"Open new case for {it['dma_id']}", disabled=(role == "Crew / leak detection lead")):
@@ -274,7 +282,7 @@ with tab_c:
                         json={"to_status": to, "actor": actor, "owner": owner or None,
                               "crew_id": crew.split(" | ")[0] if crew else None, "note": note or None,
                               "review_ack": ack})
-            st.markdown("#### Audit trail")
+            st.markdown("##### Audit trail")
             st.caption("ts is UTC. Human actions: wall-clock time of the click. Work-order rows: the work order's "
                        "own (data) time.")
             st.dataframe(pd.DataFrame(case["audit"])[["ts", "action", "actor", "from_status", "to_status", "details"]],
@@ -304,11 +312,11 @@ with tab_i:
     if st.button("Apply holdout_injection.csv (self-test)"):
         act("POST", "/admin/holdout", lambda r: [("success", f"holdout accepted {r['accepted']}")])
     rej, _ = api("GET", "/rejections")
-    st.markdown("#### Rejection log")
+    st.markdown("##### Rejection log")
     if rej:
         st.dataframe(pd.DataFrame(rej), hide_index=True, width="stretch")
     rv, _ = api("GET", "/reports/review")
-    st.markdown("#### Reports needing review / language corrected")
+    st.markdown("##### Reports needing review / language corrected")
     if rv:
         st.dataframe(pd.DataFrame(rv)[["report_id", "text", "language", "detected_language", "dma_id_hint",
                                        "resolve_method", "needs_review"]], hide_index=True)
