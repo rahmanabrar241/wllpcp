@@ -327,25 +327,54 @@ elif nav == "Cases":
 # ---------------- ingest ----------------
 elif nav == "Ingest & scenarios":
     st.markdown("Replay a scenario bundle from `Data_Pack/scenarios/` (same as `python -m app.cli scenario X`).")
+    # Stable layout: buttons first, then ONE always-present placeholder for the outcome. Messages never appear above
+    # the buttons, so the element order is identical on every run (no faded duplicate row while the rerun redraws).
+    def ingest_action(box, slot, spinner, method, path, done, **kw):
+        """Run the action inside its placeholder (with a spinner); keep the outcome for the next run, then rerun."""
+        with box, st.spinner(spinner):
+            res, err = api(method, path, **kw)
+        st.session_state[slot] = [("error", err)] if err else done(res)
+        if not err:
+            st.rerun()
+
+    def show_outcome(box, slot):
+        with box.container():
+            for level, msg in st.session_state.get(slot, []):
+                getattr(st, level)(msg)
+
     cols = st.columns(6)
     labels = {"A": "Billing spike", "B": "Report flood", "C": "Stale pressure", "D": "Heat + leak", "E": "WO closure"}
+    clicked = None
     for c, (k, v) in zip(cols, labels.items()):
         if c.button(f"{k}: {v}"):
-            act("POST", f"/scenario/{k}", lambda res, k=k: [("success", f"Scenario {k}: " + json.dumps(
-                [(r['kind'], r['accepted'], r['rejected']) for r in res['results']])
-                + f" · rank changes {res['rank_changes']}")])
-    if cols[5].button("↺ Reset baseline"):
-        act("POST", "/admin/reset", lambda r: [("success", "Baseline reloaded (samples + generated history)")])
+            clicked = k
+    reset_clicked = cols[5].button("↺ Reset baseline")
+    replay_box = st.empty()
+    if clicked:
+        ingest_action(replay_box, "replay_outcome", "Re-ranking all DMAs…", "POST", f"/scenario/{clicked}",
+                      lambda res: [("success", f"Scenario {clicked}: " + json.dumps(
+                          [(r['kind'], r['accepted'], r['rejected']) for r in res['results']])
+                          + f" · rank changes {res['rank_changes']}")])
+    elif reset_clicked:
+        ingest_action(replay_box, "replay_outcome", "Re-ranking all DMAs…", "POST", "/admin/reset",
+                      lambda r: [("success", "Baseline reloaded (samples + generated history)")])
+    show_outcome(replay_box, "replay_outcome")
     st.divider()
     kind = st.selectbox("Upload CSV as", ["dma_metrics", "citizen_reports", "work_orders", "pressure_events"])
     up = st.file_uploader("CSV file (e.g. samples/invalid_ingest.csv)", type=["csv"])
-    if up is not None and st.button("Ingest file"):
-        act("POST", f"/ingest/{kind}?source={up.name}",
-            lambda res: [("success", f"accepted {res['accepted']} · rejected {res['rejected']}")]
-            + [("error", f"row {r['row_num']}: {'; '.join(r['errors'])}") for r in res.get("rejections", [])],
-            data=up.getvalue(), headers={"content-type": "text/csv"})
-    if st.button("Apply holdout_injection.csv (self-test)"):
-        act("POST", "/admin/holdout", lambda r: [("success", f"holdout accepted {r['accepted']}")])
+    ingest_clicked = up is not None and st.button("Ingest file")
+    holdout_clicked = st.button("Apply holdout_injection.csv (self-test)")
+    upload_box = st.empty()
+    if ingest_clicked:
+        ingest_action(upload_box, "upload_outcome", "Ingesting and re-ranking…", "POST",
+                      f"/ingest/{kind}?source={up.name}",
+                      lambda res: [("success", f"accepted {res['accepted']} · rejected {res['rejected']}")]
+                      + [("error", f"row {r['row_num']}: {'; '.join(r['errors'])}") for r in res.get("rejections", [])],
+                      data=up.getvalue(), headers={"content-type": "text/csv"})
+    elif holdout_clicked:
+        ingest_action(upload_box, "upload_outcome", "Re-ranking all DMAs…", "POST", "/admin/holdout",
+                      lambda r: [("success", f"holdout accepted {r['accepted']}")])
+    show_outcome(upload_box, "upload_outcome")
     rej, _ = api("GET", "/rejections")
     st.markdown("##### Rejection log")
     if rej:

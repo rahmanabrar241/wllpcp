@@ -225,6 +225,10 @@ def test_action_keeps_current_section(api, monkeypatch):
     at = click(go(at, INGEST), "A: Billing spike", "scenario A")
     assert any("Scenario A" in s for s in texts(at.success)), texts(at.error)
     assert nav(at).value == INGEST, "section changed after the action's rerun"
+    order = [(n.type, getattr(n, "label", None) or getattr(n, "value", None)) for n in at.main]
+    btn = order.index(("button", "A: Billing spike"))
+    msg = next(i for i, (t, v) in enumerate(order) if t == "success" and "Scenario A" in str(v))
+    assert btn < msg, "outcome message must render below the scenario buttons (stable layout)"
     assert "Upload CSV as" in [s.label for s in at.selectbox]  # ingest section drawn ...
     assert "Inspect DMA" not in [s.label for s in at.selectbox]  # ... priority queue section not drawn
     at = ok(nav(at).set_value(None).run(), "click the selected section again")  # deselect -> stay put
