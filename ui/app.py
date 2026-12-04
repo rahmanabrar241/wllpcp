@@ -75,11 +75,22 @@ if qerr:
 else:
     st.session_state["last_queue"] = queue
 
-# header: data clock
+# ---------------- header: title + KPI cards + data clock ----------------
+st.title("Water Loss & Leak Prioritization")
 clock_iso = (health or {}).get("as_of") or queue.get("as_of")
-if clock_iso:
-    st.markdown(f"#### 🕒 Data clock: {clock_text(clock_iso)}" + ("  (last known)" if herr else ""))
-st.caption("Data clock = time of the latest ingested reading; ranking, ages and 'last live' times are relative to it. "
+q_items = queue.get("items", [])
+all_cases, _ = api("GET", "/cases")
+kpi = st.columns(5)
+kpi[0].metric("DMAs needing review", f"{sum(1 for i in q_items if i['review_required'])} / {len(q_items)}",
+              border=True)
+kpi[1].metric("Degraded DMAs", sum(1 for i in q_items if i.get("degraded")), border=True)
+kpi[2].metric("Open cases", sum(1 for c in all_cases if c["status"] not in ("resolved", "closed"))
+              if all_cases is not None else "n/a", border=True)
+kpi[3].metric("Ingest status", str(queue.get("global_ingest_status", "unknown")).upper(), border=True)
+kpi[4].metric("Data clock", f"{datetime.fromisoformat(clock_iso.replace('Z', '+00:00')):%d %b %H:%M} UTC"
+              if clock_iso else "n/a", border=True)
+st.caption((f"Data clock {clock_text(clock_iso)}" + (" (last known)" if herr else "") + ". " if clock_iso else "")
+           + "Data clock = time of the latest ingested reading; ranking, ages and 'last live' times are relative to it. "
            "Audit times for human actions (open case, assign, acknowledge, ...) are wall-clock UTC - when the operator "
            "clicked - so they are later than the data clock. Rows imported from work orders keep the work order's time.")
 

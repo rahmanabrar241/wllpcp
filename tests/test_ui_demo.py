@@ -193,8 +193,15 @@ def test_header_shows_data_clock_utc_and_bst(api, monkeypatch):
     at = fresh("header")
     t = datetime.fromisoformat(requests.get(f"{API}/health", timeout=10).json()["as_of"].replace("Z", "+00:00"))
     want = f"{t:%Y-%m-%d %H:%M} UTC · {t + timedelta(hours=6):%Y-%m-%d %H:%M} BST (UTC+6)"
-    assert any(want in m for m in texts(at.markdown)), f"header missing {want!r}"
+    assert any(want in m for m in texts(at.markdown) + texts(at.caption)), f"header missing {want!r}"
     assert any("wall-clock" in c for c in texts(at.caption)), "audit wall-clock note missing"
+    # KPI cards
+    kpis = {m.label: m.value for m in at.metric}
+    for label in ("DMAs needing review", "Degraded DMAs", "Open cases", "Ingest status", "Data clock"):
+        assert label in kpis, f"KPI card {label!r} missing: {list(kpis)}"
+    items = requests.get(f"{API}/queue", timeout=30).json()["items"]
+    assert kpis["DMAs needing review"] == f"{sum(i['review_required'] for i in items)} / {len(items)}"
+    assert kpis["Data clock"] == f"{t:%d %b %H:%M} UTC"
 
 
 def test_review_rows_tinted_and_contribution_chart(api, monkeypatch):
